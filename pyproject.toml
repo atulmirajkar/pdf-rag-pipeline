@@ -45,8 +45,9 @@ module = ["pymupdf4llm"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
-addopts = ["--strict-markers"]
+# src is collected for docstring examples, so they cannot drift from the code.
+testpaths = ["tests", "src"]
+addopts = ["--strict-markers", "--doctest-modules"]
 # pymupdf's SWIG bindings warn on import under Python 3.12, nothing to fix on our side.
 filterwarnings = [
     "ignore:builtin type (SwigPyPacked|SwigPyObject|swigvarlink) has no __module__ attribute:DeprecationWarning",
