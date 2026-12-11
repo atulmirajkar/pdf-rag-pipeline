@@ -2,7 +2,7 @@
 
 Its cleanup and post-processing return the page unchanged until its repairs
 are built (picture text, table headers, footnote splitting, trademark
-superscripts, page furniture), see design 01 section 5.1.
+superscripts, page furniture).
 """
 
 from collections.abc import Sequence

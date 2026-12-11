@@ -68,7 +68,7 @@ def test_pymupdf4llm_is_registered_under_its_name() -> None:
 
 
 def test_clean_and_post_process_return_the_page_unchanged() -> None:
-    # Its repairs are built when it becomes a swap target (design 01 section 5.1).
+    # Its repairs are built when it becomes a swap target.
     page = PageMarkdown(
         page_number=2, markdown='|Vent Casement|37-1/2"<sup>8</sup>|', ocr=False
     )

@@ -6,6 +6,8 @@ psycopg[binary]==3.3.10
 pgvector==0.5.1
 
 # PDF conversion and markdown parsing
+# Docling is the default converter, pymupdf4llm the comparison one.
+docling==2.158.0
 pymupdf4llm==2.2
 # pymupdf requires onnxruntime unpinned, and it runs the layout model, so a new
 # release could change the converted markdown, pinned to the tested version.

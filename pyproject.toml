@@ -51,6 +51,9 @@ addopts = ["--strict-markers", "--doctest-modules"]
 # pymupdf's SWIG bindings warn on import under Python 3.12, nothing to fix on our side.
 filterwarnings = [
     "ignore:builtin type (SwigPyPacked|SwigPyObject|swigvarlink) has no __module__ attribute:DeprecationWarning",
+    # Docling reads its own deprecated default options internally; we set neither.
+    "ignore:`force_full_page_ocr` is deprecated:DeprecationWarning",
+    "ignore:This field is deprecated. Use `generate_page_images=True`:DeprecationWarning",
 ]
 markers = [
     "integration: needs the compose Postgres database",

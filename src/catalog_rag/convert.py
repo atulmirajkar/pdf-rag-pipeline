@@ -1,8 +1,14 @@
 """Loading files and converting them to normalized markdown per page.
 
 Each PDF converter implements `Converter`: its raw conversion, its cleanup and
-its post-processing, which together give the normalized markdown contract in
-design 01 section 5.1.
+its post-processing, which together give normalized markdown.
+- Footnote markers are in `<sup>`, such as `resistant<sup>2</sup>`.
+- Each footnote is its own item and starts with its marker.
+- Tables are pipe tables with grouped headers joined into one cell.
+- Text printed on images is plain text.
+- Page furniture, such as copyright lines, is left out.
+- Values are kept exactly as printed.
+- Pages read with OCR are flagged.
 Everything after loading reads only that contract.
 """
 
