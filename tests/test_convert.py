@@ -1,11 +1,13 @@
-"""Tests for source identity in the loading step."""
+"""Tests for source identity and the converter steps in the loading step."""
 
 import unicodedata
-from pathlib import PurePosixPath, PureWindowsPath
+from dataclasses import dataclass, field, replace
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
 
-from catalog_rag.convert import source_of
+from catalog_rag.convert import PageMarkdown, convert_normalized, source_of
+from catalog_rag.registry import CONVERTERS
 
 
 @pytest.mark.parametrize(
@@ -66,3 +68,52 @@ def test_source_with_double_colon_is_rejected() -> None:
 def test_path_outside_root_is_rejected() -> None:
     with pytest.raises(ValueError, match="not under"):
         source_of(PurePosixPath("other/spec.pdf"), PurePosixPath("docs"))
+
+
+@dataclass
+class RecordingConverter:
+    """Records the order its steps run in and tags the text each step touched."""
+
+    name: str = "recording"
+    steps: list[str] = field(default_factory=list)
+
+    def convert(self, path: Path) -> list[PageMarkdown]:
+        """Return two raw pages."""
+        self.steps.append("convert")
+        return [
+            PageMarkdown(page_number=number, markdown=f"raw {number}", ocr=False)
+            for number in (1, 2)
+        ]
+
+    def clean(self, page: PageMarkdown) -> PageMarkdown:
+        """Tag the page as cleaned."""
+        self.steps.append(f"clean {page.page_number}")
+        return replace(page, markdown=page.markdown + " cleaned")
+
+    def post_process(self, page: PageMarkdown) -> PageMarkdown:
+        """Tag the page as post-processed."""
+        self.steps.append(f"post_process {page.page_number}")
+        return replace(page, markdown=page.markdown + " post-processed")
+
+
+def test_steps_run_convert_then_clean_then_post_process_on_every_page() -> None:
+    converter = RecordingConverter()
+
+    pages = convert_normalized(converter, Path("spec.pdf"))
+
+    assert [page.markdown for page in pages] == [
+        "raw 1 cleaned post-processed",
+        "raw 2 cleaned post-processed",
+    ]
+    assert converter.steps == [
+        "convert",
+        "clean 1",
+        "post_process 1",
+        "clean 2",
+        "post_process 2",
+    ]
+
+
+@pytest.mark.parametrize("key", sorted(CONVERTERS))
+def test_every_converter_is_registered_under_its_own_name(key: str) -> None:
+    assert CONVERTERS[key].name == key

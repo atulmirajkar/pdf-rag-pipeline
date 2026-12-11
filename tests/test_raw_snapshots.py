@@ -35,7 +35,7 @@ import pymupdf
 import pytest
 from pytest_regressions.file_regression import FileRegressionFixture
 
-from catalog_rag.convert import convert_pymupdf4llm
+from catalog_rag.pymupdf4llm_converter import PyMuPdf4LlmConverter
 
 DOCS = Path(__file__).parent.parent / "docs"
 FIXTURES = Path(__file__).parent / "fixtures" / "raw"
@@ -62,7 +62,7 @@ def snapshot_path(source: str, page_number: int) -> Path:
 @cache
 def converted(source: str) -> dict[int, str]:
     """Convert one answer-key PDF once and return its markdown by page number."""
-    pages = convert_pymupdf4llm(DOCS / source)
+    pages = PyMuPdf4LlmConverter().convert(DOCS / source)
     return {page.page_number: page.markdown for page in pages}
 
 

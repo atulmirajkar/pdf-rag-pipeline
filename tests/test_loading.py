@@ -1,7 +1,7 @@
 """Tests for walking the docs root and loading each file as markdown pages."""
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import pytest
@@ -16,7 +16,9 @@ class FakeConverter:
     failing: frozenset[str] = frozenset()
     calls: list[str] = field(default_factory=list)
 
-    def __call__(self, path: Path) -> list[PageMarkdown]:
+    name: str = "fake"
+
+    def convert(self, path: Path) -> list[PageMarkdown]:
         """Convert `path`, raising for names listed in `failing`."""
         self.calls.append(path.name)
         if path.name in self.failing:
@@ -25,6 +27,14 @@ class FakeConverter:
             PageMarkdown(page_number=1, markdown=f"# {path.stem}", ocr=False),
             PageMarkdown(page_number=2, markdown="", ocr=True),
         ]
+
+    def clean(self, page: PageMarkdown) -> PageMarkdown:
+        """Mark the page as cleaned, so tests can see the step ran."""
+        return replace(page, markdown=page.markdown + " [cleaned]")
+
+    def post_process(self, page: PageMarkdown) -> PageMarkdown:
+        """Mark the page as post-processed, so tests can see the step ran."""
+        return replace(page, markdown=page.markdown + " [post-processed]")
 
 
 def write(root: Path, relative: str, content: bytes = b"text") -> None:
@@ -73,6 +83,8 @@ def test_pdf_pages_come_from_the_converter(tmp_path: Path, name: str) -> None:
     assert document.source == name
     assert document.path == tmp_path / name
     assert [page.page_number for page in document.pages] == [1, 2]
+    stem = Path(name).stem
+    assert document.pages[0].markdown == f"# {stem} [cleaned] [post-processed]"
     assert converter.calls == [name]
 
 

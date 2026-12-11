@@ -1,12 +1,17 @@
-"""Loading files and converting them to markdown per page."""
+"""Loading files and converting them to normalized markdown per page.
+
+Each PDF converter implements `Converter`: its raw conversion, its cleanup and
+its post-processing, which together give the normalized markdown contract in
+design 01 section 5.1.
+Everything after loading reads only that contract.
+"""
 
 import logging
 import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePath
-
-import pymupdf4llm
+from typing import Protocol
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +35,31 @@ class PageMarkdown:
     ocr: bool
 
 
-Converter = Callable[[Path], list[PageMarkdown]]
+class Converter(Protocol):
+    """A PDF converter: raw conversion, then its own cleanup and post-processing.
+
+    Implementations differ only inside these steps; `convert_normalized` runs
+    them in a fixed order, so a converter is swapped by registering another
+    implementation.
+
+    Attributes:
+        name: The key the converter is registered under, such as "docling".
+    """
+
+    name: str
+
+    def convert(self, path: Path) -> list[PageMarkdown]:
+        """Convert a PDF to the library's raw markdown, one page per PDF page."""
+        ...
+
+    def clean(self, page: PageMarkdown) -> PageMarkdown:
+        """Remove this converter's noise from one page, such as page furniture."""
+        ...
+
+    def post_process(self, page: PageMarkdown) -> PageMarkdown:
+        """Repair one page's structure to the contract, such as footnote markers."""
+        ...
+
 
 # Converts the given 1-based pages of a file, or all pages for None, with OCR
 # on or off.
@@ -99,80 +128,24 @@ def convert_with_ocr_retry(
     return [retried.get(page.page_number, page) for page in pages]
 
 
-def convert_pages_pymupdf4llm(
-    path: Path, page_numbers: Sequence[int] | None, ocr: bool
-) -> list[PageMarkdown]:
-    """Convert selected pages of a PDF with pymupdf4llm, OCR on or off.
+def convert_normalized(converter: Converter, path: Path) -> list[PageMarkdown]:
+    """Convert a PDF and bring every page to the normalized markdown contract.
 
-    This is the `PageConverter` that `convert_pymupdf4llm` passes to
-    `convert_with_ocr_retry`.
-
-    Args:
-        path: The PDF to convert.
-        page_numbers: 1-based page numbers, or None for every page.
-        ocr: Whether to force OCR, the pages are flagged with it.
-
-    Returns:
-        The requested pages in page order.
-
-    Raises:
-        TypeError: If pymupdf4llm returns a page in an unexpected shape.
-    """
-    # pymupdf4llm takes 0-based page indexes and reports 1-based page numbers.
-    indexes = None if page_numbers is None else [number - 1 for number in page_numbers]
-    page_chunks = pymupdf4llm.to_markdown(
-        str(path),
-        pages=indexes,
-        page_chunks=True,
-        use_ocr=ocr,
-        force_ocr=ocr,
-        show_progress=False,
-    )
-    return [page_from_pymupdf4llm(chunk, ocr) for chunk in page_chunks]
-
-
-def page_from_pymupdf4llm(chunk: object, ocr: bool) -> PageMarkdown:
-    """Read one pymupdf4llm page chunk into a typed page.
-
-    pymupdf4llm returns untyped dicts, so the fields used here are checked
-    instead of trusted.
-    A library upgrade that changes their shape fails the file loudly instead
-    of producing wrong page numbers or text such as "None".
+    This is the one place the steps run, always in this order, so no converter
+    can skip or reorder them; cleanup comes first so structural repairs see
+    text without noise.
 
     Args:
-        chunk: One item of `pymupdf4llm.to_markdown(..., page_chunks=True)`,
-            such as `{"metadata": {"page_number": 2, ...}, "text": "...", ...}`.
-        ocr: Whether the page was converted with OCR.
-
-    Returns:
-        The page with its 1-based number and markdown.
-
-    Raises:
-        TypeError: If the chunk lacks `metadata.page_number` as an int or
-            `text` as a str.
-    """
-    match chunk:
-        case {"metadata": {"page_number": int(page_number)}, "text": str(text)} if (
-            not isinstance(page_number, bool)
-        ):
-            return PageMarkdown(page_number=page_number, markdown=text, ocr=ocr)
-        case _:
-            raise TypeError(f"unexpected pymupdf4llm page chunk: {chunk!r:.200}")
-
-
-def convert_pymupdf4llm(path: Path) -> list[PageMarkdown]:
-    """Convert a PDF to markdown per page with pymupdf4llm, the default converter.
-
-    Args:
+        converter: The converter to use.
         path: The PDF to convert.
 
     Returns:
-        One page per page of the file, in page order, OCR pages flagged.
+        One normalized page per PDF page, in page order.
     """
-    return convert_with_ocr_retry(path, convert_pages_pymupdf4llm)
-
-
-CONVERTERS: dict[str, Converter] = {"pymupdf4llm": convert_pymupdf4llm}
+    return [
+        converter.post_process(converter.clean(page))
+        for page in converter.convert(path)
+    ]
 
 
 def source_of(path: PurePath, root: PurePath) -> str:
@@ -207,14 +180,15 @@ def source_of(path: PurePath, root: PurePath) -> str:
 def load_documents(root: Path, converter: Converter) -> LoadResult:
     """Load every supported file under `root`, recursively, sorted by source.
 
-    `.md` and `.txt` files are read as one page, `.pdf` files go through
-    `converter`, suffixes match regardless of case, other files are ignored.
+    `.md` and `.txt` files are read as one page as they are, `.pdf` files go
+    through `convert_normalized` with `converter`, suffixes match regardless of
+    case, other files are ignored.
     A file that fails is logged and skipped, so one damaged PDF does not stop
     the rest of the catalog from loading.
 
     Args:
         root: The docs root.
-        converter: Turns one PDF into markdown pages.
+        converter: Turns one PDF into normalized markdown pages.
 
     Returns:
         The loaded documents and the sources that failed.
@@ -262,7 +236,7 @@ def _load_one(path: Path, root: Path, converter: Converter) -> LoadedDocument | 
                 PageMarkdown(page_number=1, markdown=path.read_text("utf-8"), ocr=False)
             ]
         else:
-            pages = converter(path)
+            pages = convert_normalized(converter, path)
     except Exception:
         logger.exception("failed to load %s", _relative_name(path, root))
         return None
