@@ -38,10 +38,19 @@ strict = true
 python_version = "3.12"
 files = ["src", "tests", "screen.py"]
 
+[[tool.mypy.overrides]]
+module = ["pymupdf4llm"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = ["--strict-markers"]
+# pymupdf's SWIG bindings warn on import under Python 3.12, nothing to fix on our side.
+filterwarnings = [
+    "ignore:builtin type (SwigPyPacked|SwigPyObject|swigvarlink) has no __module__ attribute:DeprecationWarning",
+]
 markers = [
     "integration: needs the compose Postgres database",
     "e2e: runs the full pipeline on the answer key, needs the database and models",
+    "slow: converts a real PDF, about a second each",
 ]

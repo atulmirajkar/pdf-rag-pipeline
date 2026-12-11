@@ -2,9 +2,11 @@
 
 import logging
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePath
+
+import pymupdf4llm
 
 logger = logging.getLogger(__name__)
 
@@ -18,17 +20,21 @@ class PageMarkdown:
     """The markdown of one page, as a converter returns it.
 
     Attributes:
-        page: 1-based page number.
+        page_number: 1-based page number.
         markdown: The page content as markdown.
         ocr: True when the text came from OCR, which is lower quality.
     """
 
-    page: int
+    page_number: int
     markdown: str
     ocr: bool
 
 
 Converter = Callable[[Path], list[PageMarkdown]]
+
+# Converts the given 1-based pages of a file, or all pages for None, with OCR
+# on or off.
+PageConverter = Callable[[Path, Sequence[int] | None, bool], list[PageMarkdown]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,6 +64,115 @@ class LoadResult:
 
     documents: tuple[LoadedDocument, ...]
     failed_sources: frozenset[str]
+
+
+def convert_with_ocr_retry(
+    path: Path, convert_pages: PageConverter
+) -> list[PageMarkdown]:
+    """Convert with OCR off, then convert the pages that came back empty with OCR.
+
+    OCR stays off by default because on pages with a text layer it adds junk to
+    table cells and lost footnote markers.
+    Only pages without a text layer are worth the 2 to 3 seconds of OCR per page.
+
+    Args:
+        path: The PDF to convert.
+        convert_pages: Converts selected pages with OCR on or off.
+
+    Returns:
+        One page per page of the file, in page order, OCR pages flagged.
+    """
+    pages = convert_pages(path, None, False)
+    empty_page_numbers = [
+        page.page_number for page in pages if not page.markdown.strip()
+    ]
+    if not empty_page_numbers:
+        return pages
+    retried = {
+        page.page_number: page for page in convert_pages(path, empty_page_numbers, True)
+    }
+    for number in empty_page_numbers:
+        if not retried[number].markdown.strip():
+            # A blank page is legitimate, but so is a missing Tesseract, which
+            # the library reports as an empty page instead of an error.
+            logger.warning("%s page %d has no text, even with OCR", path, number)
+    return [retried.get(page.page_number, page) for page in pages]
+
+
+def convert_pages_pymupdf4llm(
+    path: Path, page_numbers: Sequence[int] | None, ocr: bool
+) -> list[PageMarkdown]:
+    """Convert selected pages of a PDF with pymupdf4llm, OCR on or off.
+
+    This is the `PageConverter` that `convert_pymupdf4llm` passes to
+    `convert_with_ocr_retry`.
+
+    Args:
+        path: The PDF to convert.
+        page_numbers: 1-based page numbers, or None for every page.
+        ocr: Whether to force OCR, the pages are flagged with it.
+
+    Returns:
+        The requested pages in page order.
+
+    Raises:
+        TypeError: If pymupdf4llm returns a page in an unexpected shape.
+    """
+    # pymupdf4llm takes 0-based page indexes and reports 1-based page numbers.
+    indexes = None if page_numbers is None else [number - 1 for number in page_numbers]
+    page_chunks = pymupdf4llm.to_markdown(
+        str(path),
+        pages=indexes,
+        page_chunks=True,
+        use_ocr=ocr,
+        force_ocr=ocr,
+        show_progress=False,
+    )
+    return [page_from_pymupdf4llm(chunk, ocr) for chunk in page_chunks]
+
+
+def page_from_pymupdf4llm(chunk: object, ocr: bool) -> PageMarkdown:
+    """Read one pymupdf4llm page chunk into a typed page.
+
+    pymupdf4llm returns untyped dicts, so the fields used here are checked
+    instead of trusted.
+    A library upgrade that changes their shape fails the file loudly instead
+    of producing wrong page numbers or text such as "None".
+
+    Args:
+        chunk: One item of `pymupdf4llm.to_markdown(..., page_chunks=True)`,
+            such as `{"metadata": {"page_number": 2, ...}, "text": "...", ...}`.
+        ocr: Whether the page was converted with OCR.
+
+    Returns:
+        The page with its 1-based number and markdown.
+
+    Raises:
+        TypeError: If the chunk lacks `metadata.page_number` as an int or
+            `text` as a str.
+    """
+    match chunk:
+        case {"metadata": {"page_number": int(page_number)}, "text": str(text)} if (
+            not isinstance(page_number, bool)
+        ):
+            return PageMarkdown(page_number=page_number, markdown=text, ocr=ocr)
+        case _:
+            raise TypeError(f"unexpected pymupdf4llm page chunk: {chunk!r:.200}")
+
+
+def convert_pymupdf4llm(path: Path) -> list[PageMarkdown]:
+    """Convert a PDF to markdown per page with pymupdf4llm, the default converter.
+
+    Args:
+        path: The PDF to convert.
+
+    Returns:
+        One page per page of the file, in page order, OCR pages flagged.
+    """
+    return convert_with_ocr_retry(path, convert_pages_pymupdf4llm)
+
+
+CONVERTERS: dict[str, Converter] = {"pymupdf4llm": convert_pymupdf4llm}
 
 
 def source_of(path: PurePath, root: PurePath) -> str:
@@ -143,7 +258,9 @@ def _load_one(path: Path, root: Path, converter: Converter) -> LoadedDocument | 
     try:
         source = source_of(path, root)
         if path.suffix.lower() in TEXT_SUFFIXES:
-            pages = [PageMarkdown(page=1, markdown=path.read_text("utf-8"), ocr=False)]
+            pages = [
+                PageMarkdown(page_number=1, markdown=path.read_text("utf-8"), ocr=False)
+            ]
         else:
             pages = converter(path)
     except Exception:

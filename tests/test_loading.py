@@ -22,8 +22,8 @@ class FakeConverter:
         if path.name in self.failing:
             raise RuntimeError(f"cannot open {path.name}")
         return [
-            PageMarkdown(page=1, markdown=f"# {path.stem}", ocr=False),
-            PageMarkdown(page=2, markdown="", ocr=True),
+            PageMarkdown(page_number=1, markdown=f"# {path.stem}", ocr=False),
+            PageMarkdown(page_number=2, markdown="", ocr=True),
         ]
 
 
@@ -58,7 +58,7 @@ def test_text_files_are_read_as_one_page_without_conversion(
     (document,) = load_documents(tmp_path, converter).documents
 
     assert document.pages == (
-        PageMarkdown(page=1, markdown="## Colors\nWhite, Almond\n", ocr=False),
+        PageMarkdown(page_number=1, markdown="## Colors\nWhite, Almond\n", ocr=False),
     )
     assert converter.calls == []
 
@@ -72,7 +72,7 @@ def test_pdf_pages_come_from_the_converter(tmp_path: Path, name: str) -> None:
 
     assert document.source == name
     assert document.path == tmp_path / name
-    assert [page.page for page in document.pages] == [1, 2]
+    assert [page.page_number for page in document.pages] == [1, 2]
     assert converter.calls == [name]
 
 
