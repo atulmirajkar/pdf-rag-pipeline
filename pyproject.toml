@@ -1,0 +1,42 @@
+# Dependencies live only in requirements.txt
+# This file holds the build backend, package metadata and tool config.
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "catalog-rag"
+version = "0.1.0"
+description = "Retrieval pipeline over product spec-sheet PDFs"
+requires-python = ">=3.12"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/catalog_rag"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "N", "UP", "B", "SIM", "C4", "ANN", "D", "RUF"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+# Test functions are named for what they check, a docstring would repeat the name.
+"tests/**" = ["D103"]
+
+[tool.mypy]
+strict = true
+python_version = "3.12"
+files = ["src", "tests", "screen.py"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--strict-markers"]
+markers = [
+    "integration: needs the compose Postgres database",
+    "e2e: runs the full pipeline on the answer key, needs the database and models",
+]

@@ -65,9 +65,9 @@ class Document:
 class Chunk:
     """One embedded chunk held in memory."""
 
-    id: str                          # unique, stable id, e.g. "<doc>::<index>"
-    text: str                        # the chunk content
-    embedding: list[float]           # the vector for ``text``
+    id: str  # unique, stable id, e.g. "<doc>::<index>"
+    text: str  # the chunk content
+    embedding: list[float]  # the vector for ``text``
     metadata: dict[str, Any] = field(default_factory=dict)
     # Suggested metadata: source, chunk_index, char_start, char_end, section
     # heading, token_count ... add whatever you think is useful for retrieval.
@@ -121,8 +121,12 @@ def ingest(docs_dir: Path) -> None:
 # --------------------------------------------------------------------------- #
 # Display (provided)
 # --------------------------------------------------------------------------- #
-def display_store(store: list[Chunk] | None = None, full: bool = False,
-                  preview_chars: int = 80, preview_dims: int = 6) -> None:
+def display_store(
+    store: list[Chunk] | None = None,
+    full: bool = False,
+    preview_chars: int = 80,
+    preview_dims: int = 6,
+) -> None:
     """Pretty-print the in-memory embeddings and their metadata."""
     store = STORE if store is None else store
     if not store:
@@ -133,10 +137,14 @@ def display_store(store: list[Chunk] | None = None, full: bool = False,
     sources = {c.metadata.get("source", "?") for c in store}
     lengths = [len(c.text) for c in store]
     print("=" * 72)
-    print(f"Chunks: {len(store)}   Sources: {len(sources)}   "
-          f"Embedding dims: {sorted(dims)}")
-    print(f"Chunk length (chars): min={min(lengths)} "
-          f"avg={sum(lengths) // len(lengths)} max={max(lengths)}")
+    print(
+        f"Chunks: {len(store)}   Sources: {len(sources)}   "
+        f"Embedding dims: {sorted(dims)}"
+    )
+    print(
+        f"Chunk length (chars): min={min(lengths)} "
+        f"avg={sum(lengths) // len(lengths)} max={max(lengths)}"
+    )
     if len(dims) > 1:
         print("WARNING: inconsistent embedding dimensionality!")
     print("=" * 72)
@@ -190,8 +198,10 @@ def pg_save(chunks: list[Chunk], url: str = DATABASE_URL) -> None:
                 "VALUES (%s, %s, %s, %s) ON CONFLICT (id) DO UPDATE SET "
                 "text = EXCLUDED.text, metadata = EXCLUDED.metadata, "
                 "embedding = EXCLUDED.embedding",
-                [(c.id, c.text, json.dumps(c.metadata, default=str), c.embedding)
-                 for c in chunks],
+                [
+                    (c.id, c.text, json.dumps(c.metadata, default=str), c.embedding)
+                    for c in chunks
+                ],
             )
 
 
@@ -202,28 +212,40 @@ def pg_load(url: str = DATABASE_URL) -> list[Chunk]:
 
     with psycopg.connect(url) as conn:
         register_vector(conn)
-        exists = conn.execute("SELECT to_regclass('public.chunks')").fetchone()[0]
-        if not exists:
+        # to_regclass always returns one row, holding NULL when the table is missing.
+        row = conn.execute("SELECT to_regclass('public.chunks')").fetchone()
+        if row is None or row[0] is None:
             return []
         rows = conn.execute(
             "SELECT id, text, metadata, embedding FROM chunks ORDER BY id"
         ).fetchall()
-    return [Chunk(id=r[0], text=r[1], metadata=r[2],
-                  embedding=[float(x) for x in r[3]]) for r in rows]
+    return [
+        Chunk(id=r[0], text=r[1], metadata=r[2], embedding=[float(x) for x in r[3]])
+        for r in rows
+    ]
 
 
 # --------------------------------------------------------------------------- #
 # Entry point
 # --------------------------------------------------------------------------- #
 def main() -> None:
+    """Ingest the docs folder, optionally persist to Postgres, and display the store."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--docs", type=Path, default=DEFAULT_DOCS_DIR,
-                        help="folder containing documents to ingest")
-    parser.add_argument("--full", action="store_true",
-                        help="show full chunk text and complete vectors")
-    parser.add_argument("--store", choices=["memory", "postgres"],
-                        default="memory",
-                        help="memory (default) or also persist to pgvector")
+    parser.add_argument(
+        "--docs",
+        type=Path,
+        default=DEFAULT_DOCS_DIR,
+        help="folder containing documents to ingest",
+    )
+    parser.add_argument(
+        "--full", action="store_true", help="show full chunk text and complete vectors"
+    )
+    parser.add_argument(
+        "--store",
+        choices=["memory", "postgres"],
+        default="memory",
+        help="memory (default) or also persist to pgvector",
+    )
     args = parser.parse_args()
 
     ingest(args.docs)

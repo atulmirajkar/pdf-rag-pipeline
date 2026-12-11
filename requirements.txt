@@ -1,8 +1,21 @@
-# Needed for the optional Postgres/pgvector store (--store postgres)
-psycopg[binary]>=3.1
-pgvector>=0.3
+# Direct dependencies, pinned to the versions the pipeline is tested with.
+# Install with: pip install -r requirements.txt (or uv pip install -r requirements.txt)
 
-# Add the libraries your solution needs, e.g.:
-# openai
-# sentence-transformers
-# tiktoken
+# Postgres with pgvector (--store postgres)
+psycopg[binary]==3.3.10
+pgvector==0.5.1
+
+# PDF conversion and markdown parsing
+pymupdf4llm==2.2
+markdown-it-py==4.3.0
+
+# Local embedding and reranking models
+sentence-transformers==6.3.0
+
+# Development: lint, type check, tests
+ruff==0.17.7
+mypy==2.4.1
+pytest==9.2.0
+
+# The project package from src/, editable so code changes apply without reinstalling
+-e .
