@@ -7,6 +7,9 @@ pgvector==0.5.1
 
 # PDF conversion and markdown parsing
 pymupdf4llm==2.2
+# pymupdf requires onnxruntime unpinned, and it runs the layout model, so a new
+# release could change the converted markdown, pinned to the tested version.
+onnxruntime==1.32.0
 markdown-it-py==4.3.0
 
 # Local embedding and reranking models
@@ -16,6 +19,7 @@ sentence-transformers==6.3.0
 ruff==0.17.7
 mypy==2.4.1
 pytest==9.2.0
+pytest-regressions==2.11.0
 
 # The project package from src/, editable so code changes apply without reinstalling
 -e .

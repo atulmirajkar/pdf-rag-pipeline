@@ -37,6 +37,8 @@ convention = "google"
 strict = true
 python_version = "3.12"
 files = ["src", "tests", "screen.py"]
+# pymupdf ships partial type hints, pymupdf.open has none.
+untyped_calls_exclude = ["pymupdf"]
 
 [[tool.mypy.overrides]]
 module = ["pymupdf4llm"]
