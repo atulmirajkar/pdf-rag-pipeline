@@ -14,6 +14,11 @@ requires-python = ">=3.12"
 [tool.hatch.build.targets.wheel]
 packages = ["src/catalog_rag"]
 
+# requirements.txt is the only dependency list.
+# Unmanaged stops uv run from writing a uv.lock and syncing the venv on its own.
+[tool.uv]
+managed = false
+
 [tool.ruff]
 target-version = "py312"
 line-length = 88
