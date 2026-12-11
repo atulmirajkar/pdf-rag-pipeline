@@ -19,8 +19,10 @@ IMPERVIA = Path(__file__).parent.parent / "docs" / "impervia-spec-sheet-pros.pdf
 
 @pytest.fixture(scope="module")
 def docling() -> DoclingConverter:
-    """One converter for the module, so Docling loads its models once."""
-    return DoclingConverter()
+    """The registered converter, so Docling loads its models once per run."""
+    converter = CONVERTERS["docling"]
+    assert isinstance(converter, DoclingConverter)
+    return converter
 
 
 @pytest.mark.parametrize(
