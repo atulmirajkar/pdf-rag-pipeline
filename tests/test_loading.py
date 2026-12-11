@@ -1,0 +1,128 @@
+"""Tests for walking the docs root and loading each file as markdown pages."""
+
+import logging
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pytest
+
+from catalog_rag.convert import PageMarkdown, load_documents
+
+
+@dataclass
+class FakeConverter:
+    """Records the paths it converts and returns two pages per file."""
+
+    failing: frozenset[str] = frozenset()
+    calls: list[str] = field(default_factory=list)
+
+    def __call__(self, path: Path) -> list[PageMarkdown]:
+        """Convert `path`, raising for names listed in `failing`."""
+        self.calls.append(path.name)
+        if path.name in self.failing:
+            raise RuntimeError(f"cannot open {path.name}")
+        return [
+            PageMarkdown(page=1, markdown=f"# {path.stem}", ocr=False),
+            PageMarkdown(page=2, markdown="", ocr=True),
+        ]
+
+
+def write(root: Path, relative: str, content: bytes = b"text") -> None:
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+
+
+def test_walk_is_recursive_and_sorted_by_source(tmp_path: Path) -> None:
+    for relative in ["b.md", "dealer-b/spec.pdf", "dealer-a/spec.pdf", "a.txt"]:
+        write(tmp_path, relative)
+
+    result = load_documents(tmp_path, FakeConverter())
+
+    assert [document.source for document in result.documents] == [
+        "a.txt",
+        "b.md",
+        "dealer-a/spec.pdf",
+        "dealer-b/spec.pdf",
+    ]
+    assert result.failed_sources == frozenset()
+
+
+@pytest.mark.parametrize("name", ["notes.md", "notes.txt", "NOTES.MD"])
+def test_text_files_are_read_as_one_page_without_conversion(
+    tmp_path: Path, name: str
+) -> None:
+    write(tmp_path, name, b"## Colors\nWhite, Almond\n")
+    converter = FakeConverter()
+
+    (document,) = load_documents(tmp_path, converter).documents
+
+    assert document.pages == (
+        PageMarkdown(page=1, markdown="## Colors\nWhite, Almond\n", ocr=False),
+    )
+    assert converter.calls == []
+
+
+@pytest.mark.parametrize("name", ["spec.pdf", "Spec.PDF"])
+def test_pdf_pages_come_from_the_converter(tmp_path: Path, name: str) -> None:
+    write(tmp_path, name)
+    converter = FakeConverter()
+
+    (document,) = load_documents(tmp_path, converter).documents
+
+    assert document.source == name
+    assert document.path == tmp_path / name
+    assert [page.page for page in document.pages] == [1, 2]
+    assert converter.calls == [name]
+
+
+@pytest.mark.parametrize("name", ["spec.docx", ".DS_Store", "photo.png", "README"])
+def test_unsupported_files_are_ignored(tmp_path: Path, name: str) -> None:
+    write(tmp_path, name)
+    converter = FakeConverter()
+
+    result = load_documents(tmp_path, converter)
+
+    assert result.documents == ()
+    assert result.failed_sources == frozenset()
+    assert converter.calls == []
+
+
+def test_failing_file_is_logged_and_the_rest_load(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    for relative in ["a.pdf", "dealer-a/broken.pdf", "z.md"]:
+        write(tmp_path, relative)
+
+    with caplog.at_level(logging.ERROR):
+        result = load_documents(tmp_path, FakeConverter(frozenset({"broken.pdf"})))
+
+    assert [document.source for document in result.documents] == ["a.pdf", "z.md"]
+    assert result.failed_sources == frozenset({"dealer-a/broken.pdf"})
+    assert "dealer-a/broken.pdf" in caplog.text
+
+
+def test_path_with_id_separator_counts_as_failed(tmp_path: Path) -> None:
+    write(tmp_path, "a::b.pdf")
+    write(tmp_path, "ok.md")
+    converter = FakeConverter()
+
+    result = load_documents(tmp_path, converter)
+
+    assert [document.source for document in result.documents] == ["ok.md"]
+    assert result.failed_sources == frozenset({"a::b.pdf"})
+    assert converter.calls == []
+
+
+def test_text_file_that_is_not_utf8_counts_as_failed(tmp_path: Path) -> None:
+    write(tmp_path, "latin1.txt", "-40\xbaF".encode("latin-1"))
+
+    result = load_documents(tmp_path, FakeConverter())
+
+    assert result.documents == ()
+    assert result.failed_sources == frozenset({"latin1.txt"})
+
+
+def test_missing_root_raises(tmp_path: Path) -> None:
+    with pytest.raises(NotADirectoryError):
+        load_documents(tmp_path / "missing", FakeConverter())
