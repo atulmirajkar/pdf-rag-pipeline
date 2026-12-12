@@ -58,6 +58,6 @@ filterwarnings = [
 markers = [
     "integration: needs the compose Postgres database",
     "e2e: runs the full pipeline on the answer key, needs the database and models",
-    "slow: converts a real PDF, about a second each",
+    "slow: converts a real PDF or loads a real embedding model, a second or more each",
     "docling_snapshot: byte comparison of Docling output, run with --docling-snapshots",
 ]

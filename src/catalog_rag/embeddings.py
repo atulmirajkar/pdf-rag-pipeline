@@ -5,9 +5,16 @@ pinned to one commit of its repository, and its query and document prefixes
 live in the spec and nowhere else.
 """
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from functools import cached_property
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
+
+# Importing sentence-transformers loads torch, about 5 seconds, so it is
+# imported for type hints only here and for real on the first model load.
+# Chunking, storage and the unit tests import this module without paying that.
+if TYPE_CHECKING:
+    from sentence_transformers import SentenceTransformer
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,3 +173,91 @@ class Embedder(Protocol):
             InputTooLongError: If the question does not fit the model window.
         """
         ...
+
+
+class SentenceEncoder(Protocol):
+    """The part of a loaded sentence-transformers model the embedder uses."""
+
+    def get_embedding_dimension(self) -> int | None:
+        """Return the vector length, or None if the model does not say."""
+        ...
+
+
+def load_sentence_transformer(
+    spec: EmbeddingSpec, device: str
+) -> "SentenceTransformer":
+    """Load a model at its pinned revision, as float32, without remote code.
+
+    gte-small ships float16 weights and loads as float16 unless told
+    otherwise, which is much slower on a CPU.
+    Remote code would run Python from the model repository, so it stays off.
+
+    Args:
+        spec: The model to load.
+        device: Torch device, such as "cpu" or "mps".
+
+    Returns:
+        The loaded model.
+    """
+    from sentence_transformers import SentenceTransformer
+
+    return SentenceTransformer(
+        spec.model_id,
+        revision=spec.revision,
+        device=device,
+        trust_remote_code=False,
+        model_kwargs={"dtype": "float32"},
+    )
+
+
+class SentenceTransformerEmbedder:
+    """Embeds with a local sentence-transformers model, loaded on first use.
+
+    Building one is free, so a CLI can pick a model, and an empty ingest or
+    a run that only reads the identity, never pays for loading the weights.
+    """
+
+    def __init__(
+        self,
+        spec: EmbeddingSpec,
+        device: str = "cpu",
+        load_model: Callable[[EmbeddingSpec, str], SentenceEncoder] = (
+            load_sentence_transformer
+        ),
+    ) -> None:
+        """Remember the model to load, without loading it.
+
+        Args:
+            spec: The model to embed with.
+            device: Torch device, CPU by default so results match everywhere.
+            load_model: Loads the model; tests pass a fake.
+        """
+        self._spec = spec
+        self._device = device
+        self._load_model = load_model
+
+    @property
+    def identity(self) -> str:
+        """Model name and pinned revision, stored on every chunk.
+
+        Example: "bge-small@5c38ec7c405ec4b44b94cc5a9bb96e735b38267a".
+        """
+        return f"{self._spec.name}@{self._spec.revision}"
+
+    @property
+    def dimension(self) -> int:
+        """Length of every vector, read from the loaded model.
+
+        Raises:
+            RuntimeError: If the model does not report its dimension.
+        """
+        dimension = self._model.get_embedding_dimension()
+        if dimension is None:
+            raise RuntimeError(
+                f"model {self._spec.model_id} does not report its embedding dimension"
+            )
+        return dimension
+
+    @cached_property
+    def _model(self) -> SentenceEncoder:
+        return self._load_model(self._spec, self._device)
