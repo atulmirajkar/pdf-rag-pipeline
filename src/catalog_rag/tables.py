@@ -18,6 +18,7 @@ from markdown_it import MarkdownIt
 
 from catalog_rag.chunking import chunk_id
 from catalog_rag.footnotes import FootnoteLink, read_footnote_links
+from catalog_rag.tokens import TokenCounter, chunk_limits
 
 logger = logging.getLogger(__name__)
 
@@ -118,23 +119,143 @@ def row_text(headers: Sequence[str], cells: Sequence[str]) -> str:
         ... )
         'Vent Awning | Min. Width: 20"'
     """
+    label, pairs = _label_and_pairs(headers, cells)
+    return _join(label, pairs)
+
+
+def _label_and_pairs(
+    headers: Sequence[str], cells: Sequence[str]
+) -> tuple[str, list[str]]:
+    """Apply the `row_text` rules, keeping the label apart for a split.
+
+    Args:
+        headers: Column names of the table.
+        cells: The row's cells, one per header.
+
+    Returns:
+        The label, empty when the row has none, and the header and value pairs.
+
+    Raises:
+        ValueError: If cells and headers differ in length.
+
+    Example:
+        >>> _label_and_pairs(["Style", "Width", "HVHZ"], ["Vent Awning", '20"', ""])
+        ('Vent Awning', ['Width: 20"'])
+    """
     if len(cells) != len(headers):
         raise ValueError(f"{len(cells)} cells for {len(headers)} headers")
 
     # Step 1: a spanning group label, written once.
     filled: list[str] = [cell for cell in cells if cell]
     if len(filled) > 1 and len(set(filled)) == 1:
-        return filled[0]
+        return filled[0], []
 
-    # Step 2: the row label, unless the cell is empty.
-    parts: list[str] = [cells[0]] if cells[0] else []
+    # Step 2: the row label is the first cell, empty when the cell is.
+    pairs: list[str] = []
     for header, cell in zip(headers[1:], cells[1:], strict=True):
         # Step 3: an empty value adds nothing.
         if not cell:
             continue
         # Step 4: a value under an empty header stands alone.
-        parts.append(f"{header}: {cell}" if header else cell)
-    return _PAIR_SEPARATOR.join(parts)
+        pairs.append(f"{header}: {cell}" if header else cell)
+    return cells[0], pairs
+
+
+def _join(label: str, pairs: Sequence[str]) -> str:
+    """Write a row, or one column group of it, as the label and its pairs.
+
+    Args:
+        label: The row label, empty when the row has none.
+        pairs: Header and value pairs, such as `Min. Width: 20"`.
+
+    Returns:
+        The label and pairs separated by " | ", the label left out when empty,
+        so a row with a vertically merged label starts at its first pair.
+
+    Example:
+        >>> _join("Vent Awning", ['Min. Width: 20"', 'Min. Height: 17-1/2"'])
+        'Vent Awning | Min. Width: 20" | Min. Height: 17-1/2"'
+        >>> _join("", ["Type of Glazing: with grilles-between-the-glass"])
+        'Type of Glazing: with grilles-between-the-glass'
+    """
+    return _PAIR_SEPARATOR.join([label, *pairs] if label else pairs)
+
+
+def _split_row(
+    label: str, pairs: Sequence[str], counter: TokenCounter, max_tokens: int
+) -> list[str]:
+    """Cut a row too long for one chunk into column groups.
+
+    Each group repeats the row label, so every piece is still a fact about one
+    product style.
+    Groups fill greedily: a pair joins the current group unless the group
+    would then be over max_tokens.
+    Measured over the 4414 rows of the answer key and the extra corpus: with
+    bge-small one row splits (250 Series single-hung manual p9, 691 tokens),
+    with the smaller window of all-MiniLM-L6-v2, 986 rows.
+
+    Args:
+        label: The row label, empty when the row has none.
+        pairs: The row's header and value pairs.
+        counter: The embedding model's token counter.
+        max_tokens: The most tokens a piece may have.
+
+    Returns:
+        The pieces in column order, one when the whole row fits.
+
+    Raises:
+        ValueError: If one pair with the label is over max_tokens, such as the
+            149-token paragraph in one cell of the ProDealer guide p9 with
+            all-MiniLM-L6-v2, or a row without pairs is.
+
+    Example:
+        >>> from dataclasses import dataclass
+        >>> @dataclass
+        ... class Words:
+        ...     max_input_tokens: int = 110
+        ...     def count_tokens(self, text: str) -> int:
+        ...         return len(text.split())
+        >>> _split_row("Vent Awning", ["Width: 20 in", "Height: 17 in"], Words(), 9)
+        ['Vent Awning | Width: 20 in', 'Vent Awning | Height: 17 in']
+    """
+    # Step 1: a row that fits stays whole, as every answer-key row does with
+    # bge-small. For "Vent Awning | Width: 20 in | Height: 17 in", 10 tokens
+    # with a limit of 9, it does not fit, so it is split.
+    whole = _join(label, pairs)
+    if counter.count_tokens(whole) <= max_tokens:
+        return [whole]
+    # A spanning group label has no columns to split on.
+    if not pairs:
+        raise ValueError(f"row {whole!r:.80} is over {max_tokens} tokens")
+
+    # Step 2: walk the pairs in column order, collecting the pairs of the
+    # current column group in `group`, and the finished groups, written with
+    # their label, in `pieces`. For Vent Awning, limit 9:
+    #   "Width: 20 in"  group ["Width: 20 in"], 6 tokens with the label
+    #   "Height: 17 in" would make the group 10 tokens, so the group becomes
+    #                   piece "Vent Awning | Width: 20 in" and a new group
+    #                   ["Height: 17 in"] starts
+    pieces: list[str] = []
+    group: list[str] = []
+    for pair in pairs:
+        # A pair that does not fit even alone with the label cannot be placed
+        # without cutting inside its cell.
+        alone: str = _join(label, [pair])
+        if counter.count_tokens(alone) > max_tokens:
+            raise ValueError(
+                f"row {label!r}: {pair!r:.80} alone is over {max_tokens} tokens"
+            )
+        # The pair would overflow the group, so the group becomes a piece.
+        grown: str = _join(label, [*group, pair])
+        if group and counter.count_tokens(grown) > max_tokens:
+            pieces.append(_join(label, group))
+            group = []
+        group.append(pair)
+
+    # Step 3: the last group is a piece too, for Vent Awning
+    # "Vent Awning | Height: 17 in".
+    pieces.append(_join(label, group))
+    return pieces
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,7 +321,7 @@ class TableRecords:
 
 
 def table_records(
-    block: str, section: str | None, place: TablePlace
+    block: str, section: str | None, place: TablePlace, counter: TokenCounter
 ) -> TableRecords | None:
     r"""Build the parent record and the row chunks of one table.
 
@@ -216,17 +337,29 @@ def table_records(
         section: The heading of the section the table is in, or None when the
             page has no heading above the table.
         place: The table's page and the counts of tables and rows before it.
+        counter: The embedding model's token counter; a row over its
+            `max_tokens` splits into column groups that take consecutive ids.
 
     Returns:
         The records, or None when the block stays body text, as `parse_table`
         decides.
 
+    Raises:
+        ValueError: If a row cannot be split to fit, naming its page.
+
     Example:
+        >>> from dataclasses import dataclass
+        >>> @dataclass
+        ... class Words:
+        ...     max_input_tokens: int = 510
+        ...     def count_tokens(self, text: str) -> int:
+        ...         return len(text.split())
         >>> records = table_records(
         ...     '| Style | Max. Width |\n|---|---|\n'
         ...     '| Vent Casement | 37-1/2"<sup data-fn="3:7">8</sup> |',
         ...     "Product Specifications",
         ...     TablePlace("impervia-spec-sheet-pros.pdf", 2, 0, 2),
+        ...     Words(),
         ... )
         >>> row = records.rows[0]
         >>> row.id
@@ -246,11 +379,13 @@ def table_records(
     )
     parent_id = chunk_id(place.source, place.page_number, "table", place.table_index)
 
-    # Step 2: one row chunk per data row, ids continuing the page's count, each
-    # cell's link tokens turned into footnote ids.
+    # Step 2: one chunk per data row, or per column group of a row over
+    # max_tokens, ids continuing the page's count, each cell's link tokens
+    # turned into footnote ids that every piece of the row carries.
     # For Impervia p2, the first table on its page: table_row::0 to ::11.
+    max_tokens = chunk_limits(counter).max_tokens
     rows: list[TableRow] = []
-    for offset, cells in enumerate(table.rows):
+    for cells in table.rows:
         texts: list[str] = []
         # A dict keeps the first-linked order and lists a repeated link once.
         links: dict[FootnoteLink, None] = {}
@@ -258,18 +393,25 @@ def table_records(
             linked = read_footnote_links(cell)
             texts.append(linked.text)
             links.update(dict.fromkeys(linked.links))
-        index = place.first_row_index + offset
-        rows.append(
-            TableRow(
-                id=chunk_id(place.source, place.page_number, "table_row", index),
-                text=row_text(headers, texts),
-                parent_id=parent_id,
-                footnote_ids=tuple(
-                    chunk_id(place.source, link.page_number, "footnote", link.index)
-                    for link in links
-                ),
-            )
+        footnote_ids: tuple[str, ...] = tuple(
+            chunk_id(place.source, link.page_number, "footnote", link.index)
+            for link in links
         )
+        label, pairs = _label_and_pairs(headers, texts)
+        try:
+            pieces = _split_row(label, pairs, counter, max_tokens)
+        except ValueError as err:
+            raise ValueError(f"{place.source} p{place.page_number}: {err}") from err
+        for piece in pieces:
+            index = place.first_row_index + len(rows)
+            rows.append(
+                TableRow(
+                    id=chunk_id(place.source, place.page_number, "table_row", index),
+                    text=piece,
+                    parent_id=parent_id,
+                    footnote_ids=footnote_ids,
+                )
+            )
 
     # Step 3: the parent, under its section heading.
     # For Impervia p2: "## Product Specifications", then the table.

@@ -5,6 +5,7 @@ extra corpus where named.
 """
 
 import pytest
+from fakes import FakeTokenCounter
 from snapshots import normalized_snapshot
 
 from catalog_rag.tables import (
@@ -15,9 +16,12 @@ from catalog_rag.tables import (
     row_text,
     table_records,
 )
+from catalog_rag.tokens import CONTEXT_PREFIX_BUDGET
 
 IMPERVIA = "impervia-spec-sheet-pros.pdf"
 DEFENDER = "defender-series-vinyl-windows-spec-sheet.pdf"
+# bge-small's text budget, so no answer-key row splits.
+BGE_SMALL = FakeTokenCounter(max_input_tokens=510)
 
 
 def table_block(source: str, page_number: int) -> str:
@@ -178,7 +182,9 @@ def impervia_with_cell_links(vent_casement_width: str) -> str:
 
 def test_parent_holds_the_section_heading_and_the_table() -> None:
     block = table_block(IMPERVIA, 2)
-    records = table_records(block, "Product Specifications", impervia_place())
+    records = table_records(
+        block, "Product Specifications", impervia_place(), BGE_SMALL
+    )
     assert records is not None
     assert records.parent == TableParent(
         id=f"{IMPERVIA}::p2::table::0",
@@ -188,7 +194,7 @@ def test_parent_holds_the_section_heading_and_the_table() -> None:
 
 def test_every_row_points_to_the_parent_with_its_page_wide_id() -> None:
     records = table_records(
-        table_block(IMPERVIA, 2), "Product Specifications", impervia_place()
+        table_block(IMPERVIA, 2), "Product Specifications", impervia_place(), BGE_SMALL
     )
     assert records is not None
     assert [row.id for row in records.rows] == [
@@ -207,6 +213,7 @@ def test_later_table_on_a_page_continues_the_ids() -> None:
         table_block(DEFENDER, 2),
         None,
         TablePlace(source=DEFENDER, page_number=2, table_index=1, first_row_index=10),
+        BGE_SMALL,
     )
     assert records is not None
     assert records.parent.id == f"{DEFENDER}::p2::table::1"
@@ -217,14 +224,16 @@ def test_later_table_on_a_page_continues_the_ids() -> None:
 
 def test_parent_without_a_section_is_the_table_alone() -> None:
     block = table_block(DEFENDER, 2)
-    records = table_records(block, None, impervia_place())
+    records = table_records(block, None, impervia_place(), BGE_SMALL)
     assert records is not None
     assert records.parent.text == block
 
 
 def test_cell_link_becomes_the_rows_footnote_and_leaves_the_text() -> None:
     block = impervia_with_cell_links('37-1/2"<sup data-fn="3:7">8</sup>')
-    records = table_records(block, "Product Specifications", impervia_place())
+    records = table_records(
+        block, "Product Specifications", impervia_place(), BGE_SMALL
+    )
     assert records is not None
     vent_casement = records.rows[2]
     assert 'Max. Width: 37-1/2" | ' in vent_casement.text
@@ -253,14 +262,16 @@ def test_cell_link_becomes_the_rows_footnote_and_leaves_the_text() -> None:
     ],
 )
 def test_cell_links(cell: str, ids: tuple[str, ...]) -> None:
-    records = table_records(impervia_with_cell_links(cell), None, impervia_place())
+    records = table_records(
+        impervia_with_cell_links(cell), None, impervia_place(), BGE_SMALL
+    )
     assert records is not None
     assert records.rows[2].footnote_ids == ids
 
 
 def test_unlinked_marker_stays_in_the_row_text() -> None:
     block = impervia_with_cell_links('37-1/2"<sup>6</sup>')
-    records = table_records(block, None, impervia_place())
+    records = table_records(block, None, impervia_place(), BGE_SMALL)
     assert records is not None
     assert 'Max. Width: 37-1/2"<sup>6</sup> | ' in records.rows[2].text
 
@@ -269,7 +280,7 @@ def test_header_link_is_removed_and_links_no_row() -> None:
     block = table_block(IMPERVIA, 2).replace(
         "| Max. Width   |", '| Max. Width<sup data-fn="3:7">8</sup> |'
     )
-    records = table_records(block, None, impervia_place())
+    records = table_records(block, None, impervia_place(), BGE_SMALL)
     assert records is not None
     assert 'Max. Width: 37-1/2" 8 | ' in records.rows[2].text
     assert all(row.footnote_ids == () for row in records.rows)
@@ -278,4 +289,97 @@ def test_header_link_is_removed_and_links_no_row() -> None:
 
 def test_block_that_is_not_a_usable_table_gets_no_records() -> None:
     block = "| Product Selection Guide |\n|---|\n| Sizes and performance data |"
-    assert table_records(block, "Sizes", impervia_place()) is None
+    assert table_records(block, "Sizes", impervia_place(), BGE_SMALL) is None
+
+
+def counter_with_max_tokens(max_tokens: int) -> FakeTokenCounter:
+    """A whitespace counter whose chunk text limit is max_tokens."""
+    return FakeTokenCounter(max_input_tokens=max_tokens + CONTEXT_PREFIX_BUDGET)
+
+
+# Modeled on Impervia p2, short enough to count whitespace tokens by eye: the
+# first row is 10 tokens, `Vent Awning | Width: 20 in | Height: 17 in`, the
+# second 9, `Fixed | Width: 13 in | Height: 11 in`.
+SMALL_TABLE = (
+    "| Style | Width | Height |\n"
+    "|---|---|---|\n"
+    "| Vent Awning | 20 in | 17 in |\n"
+    "| Fixed | 13 in | 11 in |"
+)
+
+
+def test_oversize_row_splits_into_column_groups_that_repeat_the_label() -> None:
+    records = table_records(
+        SMALL_TABLE, None, impervia_place(), counter_with_max_tokens(9)
+    )
+    assert records is not None
+    assert [(row.id, row.text) for row in records.rows] == [
+        (f"{IMPERVIA}::p2::table_row::0", "Vent Awning | Width: 20 in"),
+        (f"{IMPERVIA}::p2::table_row::1", "Vent Awning | Height: 17 in"),
+        # The next row moves up by one and fits whole.
+        (f"{IMPERVIA}::p2::table_row::2", "Fixed | Width: 13 in | Height: 11 in"),
+    ]
+
+
+def test_row_that_fits_stays_one_chunk() -> None:
+    records = table_records(
+        SMALL_TABLE, None, impervia_place(), counter_with_max_tokens(10)
+    )
+    assert records is not None
+    assert [row.text for row in records.rows] == [
+        "Vent Awning | Width: 20 in | Height: 17 in",
+        "Fixed | Width: 13 in | Height: 11 in",
+    ]
+
+
+@pytest.mark.parametrize("max_tokens", [12, 20, 40])
+def test_every_piece_of_the_impervia_table_fits_and_keeps_its_pairs(
+    max_tokens: int,
+) -> None:
+    block = impervia_with_cell_links('37-1/2"<sup data-fn="3:7">8</sup>')
+    counter = counter_with_max_tokens(max_tokens)
+    records = table_records(block, None, impervia_place(), counter)
+    whole = table_records(block, None, impervia_place(), BGE_SMALL)
+    assert records is not None
+    assert whole is not None
+    assert all(counter.count_tokens(row.text) <= max_tokens for row in records.rows)
+    assert [row.id for row in records.rows] == [
+        f"{IMPERVIA}::p2::table_row::{index}" for index in range(len(records.rows))
+    ]
+    # Each piece starts with its row label, and the pieces of a row hold the
+    # row's pairs in order, each once.
+    for row in whole.rows:
+        label, _, pairs = row.text.partition(" | ")
+        pieces = [
+            piece.text for piece in records.rows if piece.text.startswith(f"{label} | ")
+        ]
+        assert (
+            " | ".join(piece.removeprefix(f"{label} | ") for piece in pieces) == pairs
+        )
+    # Every piece of the vent casement row carries the row's footnote.
+    vent_casement = [
+        row for row in records.rows if row.text.startswith("Vent Casement |")
+    ]
+    assert len(vent_casement) > 1
+    assert {row.footnote_ids for row in vent_casement} == {
+        (f"{IMPERVIA}::p3::footnote::7",)
+    }
+    assert {row.parent_id for row in records.rows} == {records.parent.id}
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        # One pair with its label is 6 tokens, over a limit of 2, like the
+        # 149-token Rolscreen paragraph in one cell of the ProDealer guide p9.
+        SMALL_TABLE,
+        # A spanning group label has no columns to split on.
+        "| Glazing | Type | Product # |\n|---|---|---|\n"
+        "| Fixed Dual Pane | Fixed Dual Pane | Fixed Dual Pane |",
+    ],
+)
+def test_row_that_cannot_fit_raises_with_its_page(block: str) -> None:
+    with pytest.raises(
+        ValueError, match=r"^impervia-spec-sheet-pros\.pdf p2: row .* over 2 tokens$"
+    ):
+        table_records(block, None, impervia_place(), counter_with_max_tokens(2))
