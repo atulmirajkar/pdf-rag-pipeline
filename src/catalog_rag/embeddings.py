@@ -5,7 +5,9 @@ pinned to one commit of its repository, and its query and document prefixes
 live in the spec and nowhere else.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Protocol, runtime_checkable
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,3 +97,72 @@ def spec_for(name: str) -> EmbeddingSpec:
         raise ValueError(
             f"unknown embedding model {name!r}, choose one of: {valid}"
         ) from err
+
+
+class InputTooLongError(ValueError):
+    """An input has more tokens than the model reads.
+
+    sentence-transformers cuts such input at the model window without a
+    warning, so the end of a chunk, such as the last size columns of an
+    821-token size-table row, would silently be missing from its vector.
+
+    Attributes:
+        index: Position of the input in the batch.
+        token_count: Tokens in the input, without special tokens.
+        limit: The most tokens an input may have.
+    """
+
+    def __init__(self, index: int, token_count: int, limit: int) -> None:
+        """Build the error from the offending input's position and size."""
+        super().__init__(
+            f"input {index} has {token_count} tokens, over the limit of {limit}"
+        )
+        self.index = index
+        self.token_count = token_count
+        self.limit = limit
+
+
+@runtime_checkable
+class Embedder(Protocol):
+    """Turns chunks and questions into vectors of one model.
+
+    Chunking, storage and query depend on these members only, so they never
+    import a model library, and a test can swap in a fake.
+    The method names match LangChain's Embeddings interface.
+    """
+
+    @property
+    def identity(self) -> str:
+        """Model name and pinned revision, stored on every chunk."""
+        ...
+
+    @property
+    def dimension(self) -> int:
+        """Length of every vector."""
+        ...
+
+    @property
+    def max_input_tokens(self) -> int:
+        """The most tokens a chunk text may have, as counted by count_tokens."""
+        ...
+
+    def count_tokens(self, text: str) -> int:
+        """Count the tokens of a text, without special tokens or prefixes."""
+        ...
+
+    def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
+        """Embed chunk texts, one unit-length vector per text, in input order.
+
+        Raises:
+            InputTooLongError: If any text is over max_input_tokens; nothing
+                is embedded then.
+        """
+        ...
+
+    def embed_query(self, text: str) -> list[float]:
+        """Embed one question as a unit-length vector.
+
+        Raises:
+            InputTooLongError: If the question does not fit the model window.
+        """
+        ...
