@@ -7,7 +7,14 @@ extra corpus where named.
 import pytest
 from snapshots import normalized_snapshot
 
-from catalog_rag.tables import ParsedTable, parse_table, row_text
+from catalog_rag.tables import (
+    ParsedTable,
+    TableParent,
+    TablePlace,
+    parse_table,
+    row_text,
+    table_records,
+)
 
 IMPERVIA = "impervia-spec-sheet-pros.pdf"
 DEFENDER = "defender-series-vinyl-windows-spec-sheet.pdf"
@@ -147,3 +154,128 @@ def test_row_text(
 def test_row_text_rejects_cells_that_do_not_match_the_headers() -> None:
     with pytest.raises(ValueError):
         row_text(("Style", "Width"), ("Vent Awning",))
+
+
+def impervia_place(table_index: int = 0, first_row_index: int = 0) -> TablePlace:
+    return TablePlace(
+        source=IMPERVIA,
+        page_number=2,
+        table_index=table_index,
+        first_row_index=first_row_index,
+    )
+
+
+def impervia_with_cell_links(vent_casement_width: str) -> str:
+    """The Impervia table as a converter that marks cell footnotes writes it.
+
+    Docling writes footnote 8 after the Vent Casement max width as a plain
+    digit, `37-1/2" 8`, so the linked form is put in its place.
+    """
+    block = table_block(IMPERVIA, 2)
+    assert block.count('37-1/2" 8 ') == 1
+    return block.replace('37-1/2" 8 ', vent_casement_width)
+
+
+def test_parent_holds_the_section_heading_and_the_table() -> None:
+    block = table_block(IMPERVIA, 2)
+    records = table_records(block, "Product Specifications", impervia_place())
+    assert records is not None
+    assert records.parent == TableParent(
+        id=f"{IMPERVIA}::p2::table::0",
+        text=f"## Product Specifications\n\n{block}",
+    )
+
+
+def test_every_row_points_to_the_parent_with_its_page_wide_id() -> None:
+    records = table_records(
+        table_block(IMPERVIA, 2), "Product Specifications", impervia_place()
+    )
+    assert records is not None
+    assert [row.id for row in records.rows] == [
+        f"{IMPERVIA}::p2::table_row::{index}" for index in range(12)
+    ]
+    assert {row.parent_id for row in records.rows} == {records.parent.id}
+    vent_casement = records.rows[2]
+    assert vent_casement.text.startswith('Vent Casement | Min. Width: 17-1/2" | ')
+    assert vent_casement.footnote_ids == ()
+
+
+def test_later_table_on_a_page_continues_the_ids() -> None:
+    # The lifestyle casement manual p20 holds four tables, the second one's
+    # rows follow the first one's 10 rows.
+    records = table_records(
+        table_block(DEFENDER, 2),
+        None,
+        TablePlace(source=DEFENDER, page_number=2, table_index=1, first_row_index=10),
+    )
+    assert records is not None
+    assert records.parent.id == f"{DEFENDER}::p2::table::1"
+    assert [row.id for row in records.rows] == [
+        f"{DEFENDER}::p2::table_row::{index}" for index in range(10, 15)
+    ]
+
+
+def test_parent_without_a_section_is_the_table_alone() -> None:
+    block = table_block(DEFENDER, 2)
+    records = table_records(block, None, impervia_place())
+    assert records is not None
+    assert records.parent.text == block
+
+
+def test_cell_link_becomes_the_rows_footnote_and_leaves_the_text() -> None:
+    block = impervia_with_cell_links('37-1/2"<sup data-fn="3:7">8</sup>')
+    records = table_records(block, "Product Specifications", impervia_place())
+    assert records is not None
+    vent_casement = records.rows[2]
+    assert 'Max. Width: 37-1/2" | ' in vent_casement.text
+    assert vent_casement.footnote_ids == (f"{IMPERVIA}::p3::footnote::7",)
+    # The other rows link nothing, and the parent keeps no link tokens.
+    assert [row.id for row in records.rows if row.footnote_ids] == [vent_casement.id]
+    assert "data-fn" not in records.parent.text
+    assert '37-1/2"' in records.parent.text
+
+
+@pytest.mark.parametrize(
+    ("cell", "ids"),
+    [
+        # Two links in one cell keep their order.
+        (
+            '37-1/2"<sup data-fn="3:7">8</sup><sup data-fn="3:0">1</sup>',
+            (f"{IMPERVIA}::p3::footnote::7", f"{IMPERVIA}::p3::footnote::0"),
+        ),
+        # The same footnote linked twice is listed once.
+        (
+            '37-1/2"<sup data-fn="3:7">8</sup>, 35"<sup data-fn="3:7">8</sup>',
+            (f"{IMPERVIA}::p3::footnote::7",),
+        ),
+        # A marker no footnote was found for links nothing.
+        ('37-1/2"<sup>6</sup>', ()),
+    ],
+)
+def test_cell_links(cell: str, ids: tuple[str, ...]) -> None:
+    records = table_records(impervia_with_cell_links(cell), None, impervia_place())
+    assert records is not None
+    assert records.rows[2].footnote_ids == ids
+
+
+def test_unlinked_marker_stays_in_the_row_text() -> None:
+    block = impervia_with_cell_links('37-1/2"<sup>6</sup>')
+    records = table_records(block, None, impervia_place())
+    assert records is not None
+    assert 'Max. Width: 37-1/2"<sup>6</sup> | ' in records.rows[2].text
+
+
+def test_header_link_is_removed_and_links_no_row() -> None:
+    block = table_block(IMPERVIA, 2).replace(
+        "| Max. Width   |", '| Max. Width<sup data-fn="3:7">8</sup> |'
+    )
+    records = table_records(block, None, impervia_place())
+    assert records is not None
+    assert 'Max. Width: 37-1/2" 8 | ' in records.rows[2].text
+    assert all(row.footnote_ids == () for row in records.rows)
+    assert "data-fn" not in records.parent.text
+
+
+def test_block_that_is_not_a_usable_table_gets_no_records() -> None:
+    block = "| Product Selection Guide |\n|---|\n| Sizes and performance data |"
+    assert table_records(block, "Sizes", impervia_place()) is None
