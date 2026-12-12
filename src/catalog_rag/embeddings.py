@@ -8,7 +8,7 @@ live in the spec and nowhere else.
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import cached_property
-from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Literal, Protocol
 
 # Importing sentence-transformers loads torch, about 5 seconds, so it is
 # imported for type hints only here and for real on the first model load.
@@ -131,7 +131,6 @@ class InputTooLongError(ValueError):
         self.limit = limit
 
 
-@runtime_checkable
 class Embedder(Protocol):
     """Turns chunks and questions into vectors of one model.
 
@@ -177,8 +176,30 @@ class Embedder(Protocol):
         ...
 
 
+class Tokenizer(Protocol):
+    """The part of a Hugging Face tokenizer the window check uses."""
+
+    def tokenize(self, text: str) -> list[str]:
+        """Split a text into tokens, without special tokens."""
+        ...
+
+    def num_special_tokens_to_add(self, pair: bool = False) -> int:
+        """Return the special tokens added around an input, such as [CLS]."""
+        ...
+
+
 class SentenceEncoder(Protocol):
     """The part of a loaded sentence-transformers model the embedder uses."""
+
+    @property
+    def max_seq_length(self) -> int | None:
+        """The most tokens the model reads, special tokens included."""
+        ...
+
+    @property
+    def tokenizer(self) -> Tokenizer:
+        """The tokenizer the model encodes with."""
+        ...
 
     def get_embedding_dimension(self) -> int | None:
         """Return the vector length, or None if the model does not say."""
@@ -197,18 +218,17 @@ class SentenceEncoder(Protocol):
         ...
 
 
-def load_sentence_transformer(
-    spec: EmbeddingSpec, device: str
-) -> "SentenceTransformer":
-    """Load a model at its pinned revision, as float32, without remote code.
+def load_sentence_transformer(spec: EmbeddingSpec) -> "SentenceTransformer":
+    """Load a model on the CPU at its pinned revision, as float32, without remote code.
 
+    The library would otherwise pick a GPU when one is present, such as MPS on
+    Apple Silicon, and vectors could then differ between machines.
     gte-small ships float16 weights and loads as float16 unless told
     otherwise, which is much slower on a CPU.
     Remote code would run Python from the model repository, so it stays off.
 
     Args:
         spec: The model to load.
-        device: Torch device, such as "cpu" or "mps".
 
     Returns:
         The loaded model.
@@ -218,7 +238,7 @@ def load_sentence_transformer(
     return SentenceTransformer(
         spec.model_id,
         revision=spec.revision,
-        device=device,
+        device="cpu",
         trust_remote_code=False,
         model_kwargs={"dtype": "float32"},
     )
@@ -234,8 +254,7 @@ class SentenceTransformerEmbedder:
     def __init__(
         self,
         spec: EmbeddingSpec,
-        device: str = "cpu",
-        load_model: Callable[[EmbeddingSpec, str], SentenceEncoder] = (
+        load_model: Callable[[EmbeddingSpec], SentenceEncoder] = (
             load_sentence_transformer
         ),
     ) -> None:
@@ -243,11 +262,9 @@ class SentenceTransformerEmbedder:
 
         Args:
             spec: The model to embed with.
-            device: Torch device, CPU by default so results match everywhere.
             load_model: Loads the model; tests pass a fake.
         """
         self._spec = spec
-        self._device = device
         self._load_model = load_model
 
     @property
@@ -272,6 +289,27 @@ class SentenceTransformerEmbedder:
             )
         return dimension
 
+    @property
+    def max_input_tokens(self) -> int:
+        """The most tokens a chunk text may have, as counted by count_tokens.
+
+        The model window minus the special tokens and the document prefix,
+        which take their share of every input: 512 - 2 = 510 for bge-small,
+        and 2 less for e5-small's "passage: ".
+        """
+        return self._text_budget(self._spec.document_prefix)
+
+    def count_tokens(self, text: str) -> int:
+        """Count a text's tokens with the model's tokenizer.
+
+        Args:
+            text: Any text, such as a chunk with its context prefix.
+
+        Returns:
+            The token count, without special tokens or the model's prefixes.
+        """
+        return len(self._model.tokenizer.tokenize(text))
+
     def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
         """Embed chunk texts with the document prefix, in input order.
 
@@ -280,9 +318,16 @@ class SentenceTransformerEmbedder:
 
         Returns:
             One unit-length vector per text, empty for no texts.
+
+        Raises:
+            InputTooLongError: If any text is over max_input_tokens; nothing
+                is encoded then, so a batch is never half embedded.
         """
         if not texts:
             return []
+        limit = self.max_input_tokens
+        for index, text in enumerate(texts):
+            self._check_fits(index, text, limit)
         prefix = self._spec.document_prefix
         return self._encode([prefix + text for text in texts])
 
@@ -295,8 +340,28 @@ class SentenceTransformerEmbedder:
 
         Returns:
             A unit-length vector.
+
+        Raises:
+            InputTooLongError: If the question and the query prefix do not
+                fit the window; a cut question would match the wrong chunks.
         """
+        self._check_fits(0, text, self._text_budget(self._spec.query_prefix))
         return self._encode([self._spec.query_prefix + text])[0]
+
+    def _text_budget(self, prefix: str) -> int:
+        window = self._model.max_seq_length
+        if window is None:
+            raise RuntimeError(
+                f"model {self._spec.model_id} does not report its window"
+            )
+        special_tokens = self._model.tokenizer.num_special_tokens_to_add()
+        return window - special_tokens - self.count_tokens(prefix)
+
+    def _check_fits(self, index: int, text: str, limit: int) -> None:
+        # The model would cut a longer input at its window without a warning.
+        token_count = self.count_tokens(text)
+        if token_count > limit:
+            raise InputTooLongError(index, token_count, limit)
 
     def _encode(self, inputs: Sequence[str]) -> list[list[float]]:
         # Normalized vectors make cosine similarity equal the dot product.
@@ -317,4 +382,4 @@ class SentenceTransformerEmbedder:
 
     @cached_property
     def _model(self) -> SentenceEncoder:
-        return self._load_model(self._spec, self._device)
+        return self._load_model(self._spec)

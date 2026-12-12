@@ -14,11 +14,10 @@ DOUBLE_HUNG_ROW = '| Double- Hung | 17.875" | 28.75" | 53.125" | 76" |'
 
 
 def test_fake_satisfies_the_protocol() -> None:
-    # The annotated assignment is the static check, mypy rejects it if a member
-    # is missing or has the wrong type.
+    # mypy rejects this assignment if a member is missing or has the wrong type.
     embedder: Embedder = FakeEmbedder()
 
-    assert isinstance(embedder, Embedder)
+    assert embedder.dimension == 8
 
 
 def test_same_text_gives_the_same_vector() -> None:

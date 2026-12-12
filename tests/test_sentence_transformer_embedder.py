@@ -14,7 +14,9 @@ import numpy.typing as npt
 import pytest
 
 from catalog_rag.embeddings import (
+    Embedder,
     EmbeddingSpec,
+    InputTooLongError,
     SentenceTransformerEmbedder,
     load_sentence_transformer,
     spec_for,
@@ -41,6 +43,21 @@ class EncodeCall:
     normalize_embeddings: bool
 
 
+@dataclass(frozen=True, slots=True)
+class FakeTokenizer:
+    """Whitespace tokens, with a chosen number of special tokens per input."""
+
+    special_tokens: int = 2
+
+    def tokenize(self, text: str) -> list[str]:
+        """Split on whitespace."""
+        return text.split()
+
+    def num_special_tokens_to_add(self, pair: bool = False) -> int:
+        """Return the special tokens added around one input."""
+        return self.special_tokens
+
+
 @dataclass(slots=True)
 class FakeModel:
     """Stands in for a loaded model, with only what the embedder reads.
@@ -50,6 +67,8 @@ class FakeModel:
     """
 
     dimension: int | None = 384
+    max_seq_length: int | None = 512
+    tokenizer: FakeTokenizer = field(default_factory=FakeTokenizer)
     encode_calls: list[EncodeCall] = field(default_factory=list)
 
     def get_embedding_dimension(self) -> int | None:
@@ -83,12 +102,22 @@ class RecordingLoader:
     """Counts loads and remembers what each load was asked for."""
 
     model: FakeModel = field(default_factory=FakeModel)
-    calls: list[tuple[EmbeddingSpec, str]] = field(default_factory=list)
+    calls: list[EmbeddingSpec] = field(default_factory=list)
 
-    def __call__(self, spec: EmbeddingSpec, device: str) -> FakeModel:
+    def __call__(self, spec: EmbeddingSpec) -> FakeModel:
         """Record the request and hand back the fake model."""
-        self.calls.append((spec, device))
+        self.calls.append(spec)
         return self.model
+
+
+def test_satisfies_the_protocol_without_loading() -> None:
+    loader = RecordingLoader()
+
+    # mypy rejects this assignment if a member is missing or has the wrong type.
+    embedder: Embedder = SentenceTransformerEmbedder(BGE_SMALL, load_model=loader)
+
+    assert embedder.identity.startswith("bge-small@")
+    assert loader.calls == []
 
 
 def test_building_and_reading_identity_load_nothing() -> None:
@@ -107,15 +136,7 @@ def test_first_dimension_read_loads_once() -> None:
     dimensions = [embedder.dimension, embedder.dimension]
 
     assert dimensions == [384, 384]
-    assert loader.calls == [(BGE_SMALL, "cpu")]
-
-
-def test_loader_gets_the_requested_device() -> None:
-    loader = RecordingLoader()
-
-    _ = SentenceTransformerEmbedder(BGE_SMALL, "mps", loader).dimension
-
-    assert loader.calls == [(BGE_SMALL, "mps")]
+    assert loader.calls == [BGE_SMALL]
 
 
 def test_model_without_a_dimension_raises() -> None:
@@ -126,7 +147,7 @@ def test_model_without_a_dimension_raises() -> None:
         _ = embedder.dimension
 
 
-def test_loader_pins_revision_forces_float32_and_refuses_remote_code(
+def test_loader_uses_cpu_pinned_revision_float32_and_no_remote_code(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     received: dict[str, object] = {}
@@ -139,7 +160,7 @@ def test_loader_pins_revision_forces_float32_and_refuses_remote_code(
     fake_library.SentenceTransformer = fake_sentence_transformer  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "sentence_transformers", fake_library)
 
-    load_sentence_transformer(BGE_SMALL, "cpu")
+    load_sentence_transformer(BGE_SMALL)
 
     assert received == {
         "model_id": "BAAI/bge-small-en-v1.5",
@@ -212,9 +233,76 @@ def test_one_vector_per_text_in_input_order(count: int) -> None:
     assert vectors == [[float(len(text))] for text in texts]
 
 
+@pytest.mark.parametrize(
+    ("spec", "expected"),
+    [
+        # A window of 20 minus 2 special tokens.
+        (BGE_SMALL, 18),
+        # Also minus "passage: ", one whitespace token for the fake tokenizer.
+        (E5_SMALL, 17),
+    ],
+)
+def test_budget_is_window_minus_special_and_document_prefix_tokens(
+    spec: EmbeddingSpec, expected: int
+) -> None:
+    model = FakeModel(max_seq_length=20)
+    embedder = SentenceTransformerEmbedder(spec, load_model=lambda *_: model)
+
+    assert embedder.max_input_tokens == expected
+
+
+def test_count_tokens_leaves_out_special_tokens() -> None:
+    model = FakeModel(tokenizer=FakeTokenizer(special_tokens=2))
+    embedder = SentenceTransformerEmbedder(BGE_SMALL, load_model=lambda *_: model)
+
+    assert embedder.count_tokens("Vent Casement 17-1/2") == 3
+
+
+def test_model_without_a_window_raises() -> None:
+    model = FakeModel(max_seq_length=None)
+    embedder = SentenceTransformerEmbedder(BGE_SMALL, load_model=lambda *_: model)
+
+    with pytest.raises(RuntimeError, match="window"):
+        _ = embedder.max_input_tokens
+
+
+def test_text_at_the_limit_is_encoded() -> None:
+    model = FakeModel(max_seq_length=6)
+    embedder = SentenceTransformerEmbedder(BGE_SMALL, load_model=lambda *_: model)
+
+    vectors = embedder.embed_documents(["one two three four"])
+
+    assert len(vectors) == 1
+
+
+def test_text_over_the_limit_raises_and_nothing_is_encoded() -> None:
+    model = FakeModel(max_seq_length=6)
+    embedder = SentenceTransformerEmbedder(BGE_SMALL, load_model=lambda *_: model)
+
+    with pytest.raises(InputTooLongError) as err:
+        embedder.embed_documents(["fits", "one two three four five"])
+
+    assert (err.value.index, err.value.token_count, err.value.limit) == (1, 5, 4)
+    assert model.encode_calls == []
+
+
+def test_question_is_checked_with_its_query_prefix() -> None:
+    # The bge query prefix is 7 whitespace tokens, so a window of 12 leaves 3
+    # tokens for the question after the 2 special tokens.
+    model = FakeModel(max_seq_length=12)
+    embedder = SentenceTransformerEmbedder(BGE_SMALL, load_model=lambda *_: model)
+
+    embedder.embed_query("maximum Defender width")
+    with pytest.raises(InputTooLongError) as err:
+        embedder.embed_query("maximum width of a window")
+
+    assert (err.value.index, err.value.token_count, err.value.limit) == (0, 5, 3)
+    assert len(model.encode_calls) == 1
+
+
 @pytest.fixture(scope="session")
 def bge_small_model() -> Iterator["SentenceTransformer"]:
-    yield load_sentence_transformer(BGE_SMALL, "cpu")
+    yield load_sentence_transformer(BGE_SMALL)
 
 
 @pytest.mark.slow
@@ -228,7 +316,7 @@ def test_real_bge_small_has_384_float32_dimensions(
 @pytest.fixture(scope="session")
 def bge_small(bge_small_model: "SentenceTransformer") -> SentenceTransformerEmbedder:
     return SentenceTransformerEmbedder(
-        BGE_SMALL, load_model=lambda _spec, _device: bge_small_model
+        BGE_SMALL, load_model=lambda _spec: bge_small_model
     )
 
 
@@ -273,3 +361,38 @@ def test_real_batch_equals_one_at_a_time(
 @pytest.mark.slow
 def test_real_vectors_are_repeatable(bge_small: SentenceTransformerEmbedder) -> None:
     assert bge_small.embed_query(QUESTION) == bge_small.embed_query(QUESTION)
+
+
+@pytest.mark.slow
+def test_real_budget_fills_the_window_exactly(
+    bge_small: SentenceTransformerEmbedder, bge_small_model: "SentenceTransformer"
+) -> None:
+    # "window" is one bge token.
+    text = " ".join(["window"] * 510)
+
+    model_input = bge_small_model.tokenizer(text)["input_ids"]
+
+    assert bge_small.max_input_tokens == 510
+    assert bge_small.count_tokens(text) == 510
+    assert len(model_input) == bge_small_model.max_seq_length == 512
+    assert len(bge_small.embed_documents([text])) == 1
+
+
+@pytest.mark.slow
+def test_real_wide_size_table_row_raises(
+    bge_small: SentenceTransformerEmbedder,
+) -> None:
+    # Modeled on the widest row of the 250 Series single-hung manual, 821 bge
+    # tokens: one window style followed by 60 rough openings, 845 tokens.
+    sizes = [
+        f'{width}-1/2" x {height}-1/2"'
+        for width in range(17, 41, 2)
+        for height in range(23, 72, 12)
+    ]
+    row = "| Single-Hung | " + " | ".join(sizes) + " |"
+
+    with pytest.raises(InputTooLongError) as err:
+        bge_small.embed_documents([row])
+
+    assert err.value.limit == 510
+    assert err.value.token_count == 845
