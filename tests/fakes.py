@@ -4,24 +4,8 @@ import hashlib
 import math
 import random
 from collections.abc import Sequence
-from dataclasses import dataclass
 
 from catalog_rag.embeddings import InputTooLongError
-
-
-@dataclass(frozen=True, slots=True)
-class FakeTokenCounter:
-    """A token counter with whitespace tokens and a chosen text budget.
-
-    It has the two members chunking reads from an embedding model, so chunk
-    limits are tested without a tokenizer.
-    """
-
-    max_input_tokens: int
-
-    def count_tokens(self, text: str) -> int:
-        """Count whitespace-separated words."""
-        return len(text.split())
 
 
 class FakeEmbedder:
@@ -31,6 +15,8 @@ class FakeEmbedder:
     process, unlike the built-in hash, which is salted per process.
     The fake has no prefixes and no special tokens, so the whole window is
     available to the text.
+    Chunking tests pass it as the token counter, so `FakeEmbedder(window=510)`
+    gives the text budget of bge-small without a tokenizer.
     """
 
     def __init__(self, dimension: int = 8, window: int = 64) -> None:

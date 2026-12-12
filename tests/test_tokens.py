@@ -1,8 +1,9 @@
 """Tests for the chunk size limits read from the embedding model."""
 
 import pytest
-from fakes import FakeTokenCounter
+from fakes import FakeEmbedder
 
+from catalog_rag.embeddings import Embedder, get_embedder
 from catalog_rag.tokens import ChunkLimits, TokenCounter, chunk_limits
 
 
@@ -23,16 +24,30 @@ from catalog_rag.tokens import ChunkLimits, TokenCounter, chunk_limits
     ],
 )
 def test_chunk_limits(max_input_tokens: int, expected: ChunkLimits) -> None:
-    assert chunk_limits(FakeTokenCounter(max_input_tokens)) == expected
+    assert chunk_limits(FakeEmbedder(window=max_input_tokens)) == expected
 
 
 @pytest.mark.parametrize("max_input_tokens", [100, 40, 0])
 def test_window_without_room_for_text_raises(max_input_tokens: int) -> None:
     with pytest.raises(ValueError, match="context prefix"):
-        chunk_limits(FakeTokenCounter(max_input_tokens))
+        chunk_limits(FakeEmbedder(window=max_input_tokens))
 
 
-def test_fake_token_counter_is_a_token_counter() -> None:
-    counter: TokenCounter = FakeTokenCounter(510)
+def as_token_counter(embedder: Embedder) -> TokenCounter:
+    # mypy rejects this return if the Embedder protocol lacks a member that
+    # chunking reads, so every embedder, real or fake, can size chunks.
+    return embedder
 
+
+def test_every_embedder_is_a_token_counter() -> None:
+    counter = as_token_counter(FakeEmbedder(window=510))
+
+    assert counter.max_input_tokens == 510
     assert counter.count_tokens('Vent Casement | Min. Width: 17-1/2"') == 6
+
+
+@pytest.mark.slow
+def test_chunk_limits_of_the_real_default_model() -> None:
+    assert chunk_limits(get_embedder()) == ChunkLimits(
+        max_tokens=410, target_tokens=307, min_tokens=40
+    )

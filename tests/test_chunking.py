@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from typing import Any
 
 import pytest
-from fakes import FakeTokenCounter
+from fakes import FakeEmbedder
 from snapshots import linked_body
 
 from catalog_rag.chunking import (
@@ -161,9 +161,9 @@ def test_context_prefix_rejects_page_below_one() -> None:
 
 # Whitespace tokens with max_tokens 20, target_tokens 15 and min_tokens 7, so
 # every count in these tests can be checked by eye.
-SMALL = FakeTokenCounter(max_input_tokens=120)
+SMALL = FakeEmbedder(window=120)
 # bge-small's text budget: max_tokens 410, target_tokens 307, min_tokens 40.
-BGE_SMALL = FakeTokenCounter(max_input_tokens=510)
+BGE_SMALL = FakeEmbedder(window=510)
 
 
 def words(count: int, word: str = "word") -> str:

@@ -5,7 +5,7 @@ extra corpus where named.
 """
 
 import pytest
-from fakes import FakeTokenCounter
+from fakes import FakeEmbedder
 from snapshots import normalized_snapshot
 
 from catalog_rag.tables import (
@@ -22,7 +22,7 @@ from catalog_rag.tokens import CONTEXT_PREFIX_BUDGET
 IMPERVIA = "impervia-spec-sheet-pros.pdf"
 DEFENDER = "defender-series-vinyl-windows-spec-sheet.pdf"
 # bge-small's text budget, so no answer-key row splits.
-BGE_SMALL = FakeTokenCounter(max_input_tokens=510)
+BGE_SMALL = FakeEmbedder(window=510)
 
 
 def table_block(source: str, page_number: int) -> str:
@@ -297,9 +297,9 @@ def test_block_that_is_not_a_usable_table_gets_no_records() -> None:
     assert table_records(block, "Sizes", impervia_place(), BGE_SMALL) is None
 
 
-def counter_with_max_tokens(max_tokens: int) -> FakeTokenCounter:
+def counter_with_max_tokens(max_tokens: int) -> FakeEmbedder:
     """A whitespace counter whose chunk text limit is max_tokens."""
-    return FakeTokenCounter(max_input_tokens=max_tokens + CONTEXT_PREFIX_BUDGET)
+    return FakeEmbedder(window=max_tokens + CONTEXT_PREFIX_BUDGET)
 
 
 # Modeled on Impervia p2, short enough to count whitespace tokens by eye: the

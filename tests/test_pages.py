@@ -7,7 +7,7 @@ or short pages modeled on the local-only extra corpus where named.
 from pathlib import Path
 
 import pytest
-from fakes import FakeTokenCounter
+from fakes import FakeEmbedder
 from snapshots import normalized_snapshot
 
 from catalog_rag.chunking import context_prefix
@@ -19,9 +19,9 @@ IMPERVIA = "impervia-spec-sheet-pros.pdf"
 DEFENDER = "defender-series-vinyl-windows-spec-sheet.pdf"
 PAGE_COUNTS = {IMPERVIA: 3, DEFENDER: 2}
 # bge-small's text budget: max_tokens 410, target_tokens 307, min_tokens 40.
-BGE_SMALL = FakeTokenCounter(max_input_tokens=510)
+BGE_SMALL = FakeEmbedder(window=510)
 # max_tokens 20, target_tokens 15, min_tokens 7, counted by eye.
-SMALL = FakeTokenCounter(max_input_tokens=120)
+SMALL = FakeEmbedder(window=120)
 METADATA_KEYS = {
     "source",
     "page",
@@ -43,7 +43,7 @@ def answer_key_page(source: str, page_number: int) -> ChunkRecords:
     return chunk_page(source, page, linked, BGE_SMALL)
 
 
-def short_page(body: str, counter: FakeTokenCounter = BGE_SMALL) -> ChunkRecords:
+def short_page(body: str, counter: FakeEmbedder = BGE_SMALL) -> ChunkRecords:
     """Chunk a one-page document without footnotes."""
     page = PageMarkdown(page_number=1, markdown=body, ocr=False)
     linked = PageWithFootnotes(footnotes=(), body=body)

@@ -13,7 +13,7 @@ from functools import cache
 from pathlib import Path
 
 import pytest
-from fakes import FakeTokenCounter
+from fakes import FakeEmbedder
 
 from catalog_rag.convert import load_documents
 from catalog_rag.pages import ChunkRecords, PageChunk, chunk_document
@@ -25,7 +25,7 @@ DOCS = Path(__file__).parent.parent / "docs"
 IMPERVIA = "impervia-spec-sheet-pros.pdf"
 DEFENDER = "defender-series-vinyl-windows-spec-sheet.pdf"
 # bge-small's text budget, counted in whitespace words.
-BGE_SMALL = FakeTokenCounter(max_input_tokens=510)
+BGE_SMALL = FakeEmbedder(window=510)
 
 
 @cache
