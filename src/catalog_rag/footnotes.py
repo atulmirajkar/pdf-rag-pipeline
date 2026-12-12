@@ -10,10 +10,11 @@ Is a line a footnote? Checked per line of a page, first match wins:
    If a higher `<sup>m</sup>` follows a sentence end inside it, footnote m
    starts there, because some sheets run two footnotes into one line.
 2. It starts with a plain number n followed by a capitalized word or a digit,
-   and a marker in the same file refers to n: footnote n,
-   `- 1 Some Pella products may not meet ENERGY STAR guidelines`.
-   Unreferenced, or followed by an uppercase label such as
-   `4 PANEL DOOR OXXO` or by `1. Remove the sash`, it is body text.
+   `- 1 Some Pella products may not meet ENERGY STAR guidelines`: footnote n
+   only if a marker links to it. Some sheets lose the superscript on the
+   footnote's own number, but drawing labels such as `4 9/16"` share the
+   shape, and no marker links to them, so they stay body text.
+   `4 PANEL DOOR OXXO` and `1. Remove the sash` never have the shape.
 3. Anything else is body text.
 
 Is a `<sup>` in the text a marker? Checked in order, first match wins:
@@ -29,10 +30,31 @@ Is a `<sup>` in the text a marker? Checked in order, first match wins:
 
 A plain digit after a value, such as `37-1/2" 8`, is never a marker, because it
 cannot be told apart from part of the value.
+
+Which footnote does a marker link to? Among the footnotes with its number in
+the same file, checked in order, first match wins:
+
+1. The same page, the nearest one below the marker. Some pages hold one series
+   per column, ProDealer p21 has two footnotes 2, and each column's markers
+   sit above their own series.
+2. The same page, the nearest one above the marker, because Docling often
+   writes a page's footnotes before its body, as on Defender p1.
+3. The next page, then the one after, top of the page first, as Impervia p1's
+   `73x more impact resistant<sup>2</sup>` and footnote 2 on p3.
+4. The previous page, then the one before, bottom of the page first, as
+   Defender p2's `Types<sup>3</sup>` and footnote 3 on p1.
+5. Otherwise the marker stays as it is, so a false detection never removes a
+   digit from a value.
+
+A linked marker is rewritten into a link token, `<sup data-fn="3:1">2</sup>`:
+the marker's number, and the page and index of its footnote, the index being
+the footnote's position on its page and so its footnote chunk index.
+The token stays a `<sup>` tag, so markdown parsing keeps it inline in its
+sentence or table cell until chunking reads it with `read_footnote_links`.
 """
 
 import re
-from collections.abc import Collection
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 
 # Right after a non-space character: a footnote's own leading `<sup>2</sup>`
@@ -80,36 +102,6 @@ def find_markers(text: str) -> tuple[int, ...]:
     return tuple(dict.fromkeys(numbers))
 
 
-def remove_markers(text: str, numbers: Collection[int]) -> str:
-    """Remove the given footnote numbers from the text's markers.
-
-    Numbers not given stay in place, so a marker whose footnote is not found
-    is kept in the text rather than silently dropped.
-
-    Args:
-        text: Normalized markdown.
-        numbers: The footnote numbers to remove, such as the resolved ones.
-
-    Returns:
-        The text without those numbers, a marker left empty is removed whole.
-
-    Example:
-        >>> remove_markers("Fibrex<sup>2, 6, 7</sup> Pella", {2, 7})
-        'Fibrex<sup>6</sup> Pella'
-    """
-
-    def keep_unremoved(match: re.Match[str]) -> str:
-        if _is_exponent(match):
-            return match[0]
-        marked = _numbers(match[1])
-        kept = [str(n) for n in marked if n not in numbers]
-        if len(kept) == len(marked):
-            return match[0]
-        return f"<sup>{', '.join(kept)}</sup>" if kept else ""
-
-    return _MARKER.sub(keep_unremoved, text)
-
-
 # A footnote line, a paragraph or a list item, starting with its number.
 _SUPERSCRIPT_START = re.compile(r"^(?:- )?<sup>(\d+)</sup>\s+(.*)$")
 # The same with a plain number, as Docling writes some sheets and OCR reads
@@ -122,64 +114,341 @@ _RUN_ON_START = re.compile(r"(?<=[.!?])\s+<sup>(\d+)</sup>\s+")
 
 @dataclass(frozen=True, slots=True)
 class Footnote:
-    """One footnote: its number and its text without the number."""
+    """One footnote: its number, its text without the number, and its line.
+
+    The line is 0-based on the page, so it can be compared with a marker's line.
+    A plain footnote has its number as plain text, `- 1 Some Pella products`,
+    instead of `<sup>1</sup>`, and is only a footnote when a marker links to it.
+    """
 
     number: int
     text: str
+    line: int
+    plain: bool
 
 
 @dataclass(frozen=True, slots=True)
 class PageWithFootnotes:
-    """A page split into its footnotes, in page order, and its body without them."""
+    """A page split into its footnotes, in page order, and its body.
+
+    The body is the page with its footnote lines left blank, so every body line
+    is on the same line as on the page, and linked markers as link tokens.
+    """
 
     footnotes: tuple[Footnote, ...]
     body: str
 
 
-def extract_footnotes(
-    markdown: str, referenced: Collection[int] = ()
-) -> PageWithFootnotes:
-    r"""Separate a page's footnotes from its body.
+def find_footnotes(markdown: str) -> tuple[Footnote, ...]:
+    r"""Find the lines of a page that may be footnotes, in page order.
 
     A line starting with `<sup>n</sup>` is footnote n.
-    A line starting with a plain number is footnote n only when a marker in the
-    same file refers to n, because some sheets lose the superscript on the
-    footnote's own number, while a plain number can also start a label or step.
+    A line starting with a plain number is a plain footnote: `link_footnotes`
+    keeps it only if a marker links to it, because drawing labels such as
+    `4 9/16"` have the same shape.
 
     Args:
         markdown: One page's normalized markdown.
-        referenced: The footnote numbers the file's markers refer to, from
-            `find_markers` over all its pages.
 
     Returns:
-        The footnotes in page order and the page without their lines.
+        The page's footnotes and plain footnotes, in page order.
 
     Example:
-        >>> page = "Types<sup>3</sup>\n- <sup>3</sup> Annealed glass available."
-        >>> extract_footnotes(page).footnotes
-        (Footnote(number=3, text='Annealed glass available.'),)
+        >>> find_footnotes("Types<sup>3</sup>\n- <sup>3</sup> Annealed glass.")
+        (Footnote(number=3, text='Annealed glass.', line=1, plain=False),)
     """
     footnotes: list[Footnote] = []
-    body: list[str] = []
-    for line in markdown.splitlines(keepends=True):
-        text = line.rstrip("\n")
-        if match := _SUPERSCRIPT_START.match(text):
-            footnotes += _split_run_on(int(match[1]), match[2])
-        elif (match := _PLAIN_START.match(text)) and int(match[1]) in referenced:
-            footnotes.append(Footnote(number=int(match[1]), text=match[2].strip()))
-        else:
-            body.append(line)
-    return PageWithFootnotes(footnotes=tuple(footnotes), body="".join(body))
+    for line_number, line in enumerate(markdown.split("\n")):
+        if match := _SUPERSCRIPT_START.match(line):
+            footnotes += _split_run_on(int(match[1]), match[2], line_number)
+        elif match := _PLAIN_START.match(line):
+            text = match[2].strip()
+            footnotes.append(Footnote(int(match[1]), text, line_number, plain=True))
+    return tuple(footnotes)
 
 
-def _split_run_on(number: int, text: str) -> list[Footnote]:
+def _split_run_on(number: int, text: str, line: int) -> list[Footnote]:
     footnotes = []
     start = 0
     for match in _RUN_ON_START.finditer(text):
         if int(match[1]) <= number:
             continue
         footnote_text = text[start : match.start()].strip()
-        footnotes.append(Footnote(number=number, text=footnote_text))
+        footnotes.append(Footnote(number, footnote_text, line, plain=False))
         number, start = int(match[1]), match.end()
-    footnotes.append(Footnote(number=number, text=text[start:].strip()))
+    footnotes.append(Footnote(number, text[start:].strip(), line, plain=False))
     return footnotes
+
+
+# How far a marker looks for its footnote on other pages, ahead and back.
+# Every measured link is within 2 pages, a farther footnote with the same
+# number is more likely another series than the right one.
+PAGE_REACH = 2
+
+_LINK = re.compile(r'<sup data-fn="(\d+):(\d+)">(\d+)</sup>')
+
+
+@dataclass(frozen=True, slots=True)
+class FootnoteLink:
+    """A marker's link to a footnote: the marker's number, the footnote's place.
+
+    The index is the footnote's position among its page's footnotes, which is
+    also its footnote chunk index.
+    """
+
+    number: int
+    page_number: int
+    index: int
+
+
+@dataclass(frozen=True, slots=True)
+class LinkedText:
+    """Text with its link tokens removed, and the links they held, in order."""
+
+    text: str
+    links: tuple[FootnoteLink, ...]
+
+
+# A footnote found on a page: the page number and the footnote.
+type _Placed = tuple[int, Footnote]
+# A line of a document: the page number and the 0-based line on the page.
+type _LinePosition = tuple[int, int]
+# The footnote each marker number on one line links to, None when none is found.
+type _LineTargets = dict[int, _Placed | None]
+
+
+def link_footnotes(markdown_by_page: Mapping[int, str]) -> dict[int, PageWithFootnotes]:
+    r"""Split a document's pages into footnotes and bodies with linked markers.
+
+    Every marker links to the nearest footnote with its number, `<sup>` and
+    plain footnotes alike: on the same page below the marker, then above it,
+    then up to two pages ahead, then up to two pages back. A plain footnote no
+    marker links to stays body text. A marker that finds none stays as it is.
+
+    Args:
+        markdown_by_page: One document's normalized markdown by page number.
+
+    Returns:
+        Each page's footnotes and its body with linked markers as link tokens.
+
+    Example:
+        >>> pages = link_footnotes({
+        ...     1: "- 73x more impact resistant<sup>2</sup>",
+        ...     3: "- 1 Fiberglass strength.\n- 2 Impact testing.",
+        ... })
+        >>> pages[1].body
+        '- 73x more impact resistant<sup data-fn="3:0">2</sup>'
+        >>> [footnote.text for footnote in pages[3].footnotes]
+        ['Impact testing.']
+    """
+    # Step 1: every page's lines, and the lines that may be footnotes.
+    # For Impervia: found[3] holds footnotes 1 to 19, found[1] and found[2]
+    # are empty, and found_lines[3] holds the 19 lines they are on.
+    lines: dict[int, list[str]] = {
+        page: markdown.split("\n") for page, markdown in markdown_by_page.items()
+    }
+    found: dict[int, tuple[Footnote, ...]] = {
+        page: find_footnotes(markdown) for page, markdown in markdown_by_page.items()
+    }
+    found_lines: dict[int, set[int]] = {
+        page: {f.line for f in footnotes} for page, footnotes in found.items()
+    }
+    # Step 2: find the footnote of every marker, once, before any line is
+    # rewritten. A plain footnote is kept only if some marker links to it, and
+    # the kept footnotes decide the index each link token points at, so all
+    # links must be known first.
+    # For Impervia: {(1, 8): {2: (3, footnote 2)}, (1, 9): {}, ...}, line 8 of
+    # p1 is `- 73x more impact resistant<sup>2</sup>`, line 9 has no marker.
+    targets: dict[_LinePosition, _LineTargets] = {}
+    for page, page_lines in lines.items():
+        for line_number, line in enumerate(page_lines):
+            # A footnote's own line holds its number, not a marker.
+            if line_number in found_lines[page]:
+                continue
+            # Each number of each marker on the line is looked up on its own,
+            # `Fibrex<sup>2, 6, 7</sup>` looks up 2, 6 and 7.
+            targets[page, line_number] = {
+                number: _nearest(number, page, line_number, found)
+                for number in find_markers(line)
+            }
+    # Step 3: keep every superscript footnote, and a plain one only when a
+    # marker links to it, so a drawing label such as `4 9/16"` stays body text.
+    # For Impervia all 19 footnotes are superscript and kept. On ProDealer p15
+    # the plain `4 Impact testing … ASTM D256` is kept, because
+    # `100x more impact resistant than Fibrex.<sup>4</sup>` links to it.
+    linked: set[_Placed] = {
+        target
+        for line_targets in targets.values()
+        for target in line_targets.values()
+        if target
+    }
+    kept: dict[int, tuple[Footnote, ...]] = {
+        page: tuple(f for f in footnotes if not f.plain or (page, f) in linked)
+        for page, footnotes in found.items()
+    }
+    # Step 4: number the kept footnotes per page, the index a link token and
+    # the footnote's chunk id use.
+    # For Impervia: footnote 2 is the second kept footnote on p3, index 1, so
+    # its chunk is `impervia-spec-sheet-pros.pdf::p3::footnote::1`.
+    indexes: dict[_Placed, int] = {
+        (page, footnote): index
+        for page, footnotes in kept.items()
+        for index, footnote in enumerate(footnotes)
+    }
+    # Step 5: write each page's body: kept footnote lines blank, so body lines
+    # stay page lines, and markers rewritten into link tokens.
+    # For Impervia: p1 line 8 becomes
+    # `- 73x more impact resistant<sup data-fn="3:1">2</sup>`, and the 19
+    # footnote lines of p3 become empty lines.
+    pages: dict[int, PageWithFootnotes] = {}
+    for page, page_lines in lines.items():
+        kept_lines: set[int] = {footnote.line for footnote in kept[page]}
+        body: list[str] = []
+        for line_number, line in enumerate(page_lines):
+            if line_number in kept_lines:
+                body.append("")
+            elif line_number in found_lines[page]:
+                # A plain line no marker linked, such as a drawing label.
+                body.append(line)
+            else:
+                body.append(_link_line(line, targets[page, line_number], indexes))
+        pages[page] = PageWithFootnotes(footnotes=kept[page], body="\n".join(body))
+    return pages
+
+
+def _link_line(
+    line: str,
+    targets: _LineTargets,
+    indexes: Mapping[_Placed, int],
+) -> str:
+    """Rewrite the markers of one body line into link tokens.
+
+    Args:
+        line: One body line, such as `Andersen Fibrex<sup>2, 6, 7</sup> Pella`.
+        targets: The footnote each marker number on this line links to, None
+            when it links to none, decided once for the whole document.
+        indexes: Each kept footnote's position among its page's kept
+            footnotes, the index a link token points at.
+
+    Returns:
+        The line with every linked number as its own link token. A number
+        without a footnote stays a plain `<sup>`, and a marker none of whose
+        numbers is linked keeps its exact spelling.
+
+    Example:
+        >>> footnote_2 = Footnote(2, "Impact testing.", line=0, plain=False)
+        >>> _link_line(
+        ...     "Fibrex<sup>2, 6</sup> Pella",
+        ...     targets={2: (3, footnote_2), 6: None},
+        ...     indexes={(3, footnote_2): 1},
+        ... )
+        'Fibrex<sup data-fn="3:1">2</sup><sup>6</sup> Pella'
+    """
+
+    def link_marker(match: re.Match[str]) -> str:
+        # `40 ft<sup>2</sup>` is square feet, not a marker, keep it as it is.
+        if _is_exponent(match):
+            return match[0]
+        # `<sup>2, 6, 7</sup>` holds three markers, 2, 6 and 7.
+        numbers: list[int] = _numbers(match[1])
+        # None found a footnote: keep the marker exactly as written, so a
+        # misread digit is never changed, `Fin<sup>3,4</sup>` stays.
+        if not any(targets[number] for number in numbers):
+            return match[0]
+        # Otherwise one tag per number, a token for each linked number and a
+        # plain `<sup>` for each other one.
+        return "".join(
+            _link_token(number, targets[number], indexes) for number in numbers
+        )
+
+    return _MARKER.sub(link_marker, line)
+
+
+def _nearest(
+    number: int,
+    page: int,
+    line_number: int,
+    found: Mapping[int, Sequence[Footnote]],
+) -> _Placed | None:
+    """Find the footnote a marker links to, the nearest one with its number.
+
+    The search tries these places in order, and the first one holding a
+    footnote with the marker's number wins:
+
+    1. The same page, below the marker, nearest first. On ProDealer p21 each
+       column's markers sit above that column's own series of footnotes.
+    2. The same page, above the marker, nearest first. Docling writes Defender
+       p1's footnotes before its body.
+    3. The next page, then the one after, top of the page first. Impervia p1's
+       `73x more impact resistant<sup>2</sup>` links footnote 2 on p3.
+    4. The previous page, then the one before, bottom of the page first.
+       Defender p2's `Types<sup>3</sup>` links footnote 3 on p1.
+
+    Args:
+        number: The marker's number, 2 for `resistant<sup>2</sup>`.
+        page: The page the marker is on.
+        line_number: The 0-based line the marker is on, within its page.
+        found: Every page's possible footnotes, superscript and plain, from
+            `find_footnotes`, by page number.
+
+    Returns:
+        The page and the footnote, or None when no page within reach holds a
+        footnote with that number.
+
+    Example:
+        >>> found = {1: (), 3: find_footnotes("- <sup>2</sup> Impact testing.")}
+        >>> _nearest(2, page=1, line_number=8, found=found)
+        (3, Footnote(number=2, text='Impact testing.', line=0, plain=False))
+    """
+
+    def with_number(on_page: int) -> list[_Placed]:
+        # The footnotes of one page that carry the marker's number, top to
+        # bottom; a page outside the document has none.
+        footnotes: Sequence[Footnote] = found.get(on_page, ())
+        return [(on_page, f) for f in footnotes if f.number == number]
+
+    same_page: list[_Placed] = with_number(page)
+    below: list[_Placed] = [c for c in same_page if c[1].line > line_number]
+    above: list[_Placed] = [c for c in reversed(same_page) if c[1].line < line_number]
+    ahead: list[list[_Placed]] = [
+        with_number(page + distance) for distance in range(1, PAGE_REACH + 1)
+    ]
+    back: list[list[_Placed]] = [
+        list(reversed(with_number(page - distance)))
+        for distance in range(1, PAGE_REACH + 1)
+    ]
+    for candidates in [below, above, *ahead, *back]:
+        if candidates:
+            return candidates[0]
+    return None
+
+
+def _link_token(
+    number: int, target: _Placed | None, indexes: Mapping[_Placed, int]
+) -> str:
+    if target is None:
+        return f"<sup>{number}</sup>"
+    return f'<sup data-fn="{target[0]}:{indexes[target]}">{number}</sup>'
+
+
+def read_footnote_links(text: str) -> LinkedText:
+    """Take the link tokens out of a chunk's text.
+
+    Args:
+        text: Text from a body written by `link_footnotes`, such as one chunk.
+
+    Returns:
+        The text without link tokens, unlinked markers kept, and each link once.
+
+    Example:
+        >>> read_footnote_links('Fibrex<sup data-fn="3:1">2</sup><sup>6</sup>')
+        LinkedText(text='Fibrex<sup>6</sup>', links=(FootnoteLink(number=2, \
+page_number=3, index=1),))
+    """
+    links: Iterator[FootnoteLink] = (
+        FootnoteLink(
+            number=int(match[3]), page_number=int(match[1]), index=int(match[2])
+        )
+        for match in _LINK.finditer(text)
+    )
+    return LinkedText(text=_LINK.sub("", text), links=tuple(dict.fromkeys(links)))
