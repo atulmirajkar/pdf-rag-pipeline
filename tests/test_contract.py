@@ -12,6 +12,7 @@ the run fails, so the gap is noticed and its mark removed.
 """
 
 import re
+import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from functools import cache
@@ -173,6 +174,16 @@ def source_values(pages: Sequence[PageMarkdown], expected: Expected) -> list[str
     return _missing(pages, expected.values)
 
 
+def control_characters(pages: Sequence[PageMarkdown], expected: Expected) -> list[str]:
+    """No control characters other than newline and tab."""
+    return [
+        f"p{page.page_number}: control character U+{ord(char):04X}"
+        for page in pages
+        for char in sorted(set(page.markdown))
+        if unicodedata.category(char) == "Cc" and char not in "\n\t"
+    ]
+
+
 def ocr_flags(pages: Sequence[PageMarkdown], expected: Expected) -> list[str]:
     """Every page is present in order, flagged when it was read with OCR."""
     found = [(page.page_number, page.ocr) for page in pages]
@@ -193,6 +204,7 @@ CHECKS: tuple[Check, ...] = (
     picture_text,
     page_furniture,
     source_values,
+    control_characters,
     ocr_flags,
 )
 
@@ -307,6 +319,7 @@ def test_good_page_meets_every_rule(check: Check) -> None:
         (page_furniture, _edit("Brown", "Brown\n\n© 2025 Pella Corporation.")),
         (page_furniture, _edit("Brown", "Brown\n\nSee back cover for disclosures.")),
         (source_values, _edit("-40ºF", "-40°F")),
+        (control_characters, _edit("- <sup>8</sup> ", "- <sup>8</sup> \x07")),
         (ocr_flags, lambda page: replace(page, ocr=True)),
         (ocr_flags, lambda page: replace(page, page_number=2)),
     ],

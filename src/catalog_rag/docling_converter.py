@@ -28,15 +28,27 @@ Its settings, each changed from Docling's default for a measured reason:
   read from window icons and doubles the time.
   Pages that come back empty are converted again with OCR on.
 
-Its cleanup and post-processing return the page unchanged until a measurement
-shows a repair is needed.
+Its cleanup and post-processing repair what a measurement over the answer key
+and 24 extra Pella PDFs found:
+- Control characters: bell characters before list items, headings and
+  footnote text, and some manuals' bullet glyphs written as U+0083.
+- Dot leaders in manuals' tables of contents, over a hundred dots per line.
+- "See back cover for disclosures" lines on two spec sheets.
+- Compounds split by a line break inside a table cell, `Double- Hung`.
 """
 
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from catalog_rag.convert import PageMarkdown, convert_with_ocr_retry
+from catalog_rag.repairs import (
+    collapse_dot_leaders,
+    rejoin_split_compounds,
+    remove_back_cover_lines,
+    remove_control_characters,
+)
 
 # TYPE_CHECKING is False when the program runs and True for mypy, so these
 # imports exist only for the type hints and are never executed.
@@ -107,26 +119,28 @@ class DoclingConverter:
         ]
 
     def clean(self, page: PageMarkdown) -> PageMarkdown:
-        """Return the page unchanged, no cleanup is measured as needed yet.
+        """Remove control characters, dot leaders and back-cover lines.
 
         Args:
             page: A page from `convert`.
 
         Returns:
-            The same page.
+            The page with its markdown cleaned.
         """
-        return page
+        markdown = remove_control_characters(page.markdown)
+        markdown = remove_back_cover_lines(collapse_dot_leaders(markdown))
+        return replace(page, markdown=markdown)
 
     def post_process(self, page: PageMarkdown) -> PageMarkdown:
-        """Return the page unchanged, no structural repair is measured as needed yet.
+        """Rejoin compounds split by a line break, such as `Double- Hung`.
 
         Args:
             page: A page from `clean`.
 
         Returns:
-            The same page.
+            The page with its markdown repaired.
         """
-        return page
+        return replace(page, markdown=rejoin_split_compounds(page.markdown))
 
     def _document_converter(self, ocr: bool) -> "DocumentConverter":
         # Building a DocumentConverter loads Docling's models, which takes seconds.

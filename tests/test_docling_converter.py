@@ -47,12 +47,35 @@ def test_docling_is_registered_as_the_default() -> None:
     assert isinstance(CONVERTERS[DEFAULT_CONVERTER], DoclingConverter)
 
 
-def test_clean_and_post_process_return_the_page_unchanged() -> None:
-    # Its repairs are added only where a measurement needs one.
-    page = PageMarkdown(page_number=2, markdown='| Double- Hung | 17.875" |', ocr=False)
-    converter = DoclingConverter()
+def test_clean_removes_noise() -> None:
+    # Docling writes bell characters before list items (Impervia p3), dot
+    # leaders in tables of contents and back-cover pointers in extra-corpus files.
+    page = PageMarkdown(
+        page_number=3,
+        markdown="- <sup>8</sup> \x07Vent casement\n"
+        "| Features and Options" + "." * 40 + "SH-3 |\n"
+        "3 See back cover for disclosures.\n",
+        ocr=True,
+    )
 
-    assert converter.post_process(converter.clean(page)) == page
+    cleaned = DoclingConverter().clean(page)
+
+    assert cleaned == PageMarkdown(
+        page_number=3,
+        markdown="- <sup>8</sup> Vent casement\n| Features and Options SH-3 |\n",
+        ocr=True,
+    )
+
+
+def test_post_process_rejoins_split_compounds() -> None:
+    # Defender p2: a line break inside the cell.
+    page = PageMarkdown(page_number=2, markdown="| Double- Hung    |", ocr=False)
+
+    processed = DoclingConverter().post_process(page)
+
+    assert processed == PageMarkdown(
+        page_number=2, markdown="| Double-Hung    |", ocr=False
+    )
 
 
 def test_registry_import_does_not_import_docling() -> None:

@@ -1,0 +1,107 @@
+"""Tests for the shared repairs that converters call from clean and post_process.
+
+Inputs are real lines from the Docling raw snapshots, or modeled on lines from
+the local-only extra corpus where named.
+"""
+
+import pytest
+
+from catalog_rag.repairs import (
+    collapse_dot_leaders,
+    rejoin_split_compounds,
+    remove_back_cover_lines,
+    remove_control_characters,
+)
+
+
+@pytest.mark.parametrize(
+    ("markdown", "expected"),
+    [
+        # Impervia p3: a bell character before each footnote's text.
+        (
+            "- <sup>2</sup> \x07Impact testing performance based on testing",
+            "- <sup>2</sup> Impact testing performance based on testing",
+        ),
+        ("## \x07Unmatched strength", "## Unmatched strength"),
+        # Impervia p1: two bells with a space between leave one space.
+        ("- \x07 \x0773x more impact resistant", "- 73x more impact resistant"),
+        # Extra-corpus manuals: a bullet glyph written as U+0083.
+        ("- \x83 Black vinyl coated 18/18 mesh", "- Black vinyl coated 18/18 mesh"),
+        # Inside a word only the character goes, words are not joined.
+        ("Tempered\x0c glass\x00", "Tempered glass"),
+        # Newlines and tabs are layout, not noise.
+        ('| Vent Casement |\n|\t37-1/2" |', '| Vent Casement |\n|\t37-1/2" |'),
+        # Symbols, values and spacing elsewhere stay exactly as printed.
+        (
+            "-40ºF to 180ºF, Fibrex<sup>2, 6, 7</sup>, ENERGY STAR ® certified",
+            "-40ºF to 180ºF, Fibrex<sup>2, 6, 7</sup>, ENERGY STAR ® certified",
+        ),
+    ],
+)
+def test_remove_control_characters(markdown: str, expected: str) -> None:
+    assert remove_control_characters(markdown) == expected
+
+
+@pytest.mark.parametrize(
+    ("markdown", "expected"),
+    [
+        # Modeled on the 250 Series single-hung manual's table of contents.
+        (
+            "| Size and Performance Data" + "." * 120 + "SH-2   |       |",
+            "| Size and Performance Data SH-2   |       |",
+        ),
+        (
+            '| 3/4" Dual-Pane Glazing with Structural Reinforcement . . . . . SH-5 |',
+            '| 3/4" Dual-Pane Glazing with Structural Reinforcement SH-5 |',
+        ),
+        ("Contents……………… 4", "Contents 4"),
+        # An ellipsis and decimal values are not leaders.
+        ("Simply slide to open... 0.20-0.48", "Simply slide to open... 0.20-0.48"),
+    ],
+)
+def test_collapse_dot_leaders(markdown: str, expected: str) -> None:
+    assert collapse_dot_leaders(markdown) == expected
+
+
+@pytest.mark.parametrize(
+    ("markdown", "expected"),
+    [
+        # Modeled on the extra-corpus spec sheets Docling did not drop it from.
+        (
+            "Matte Black\n\n3 See back cover for disclosures.\n\n## Patio Door",
+            "Matte Black\n\n\n## Patio Door",
+        ),
+        ('<sup>3,4</sup> See back cover for disclosures.\n1 1/4"', '1 1/4"'),
+        (
+            "Pella offers energy-efficient options.",
+            "Pella offers energy-efficient options.",
+        ),
+    ],
+)
+def test_remove_back_cover_lines(markdown: str, expected: str) -> None:
+    assert remove_back_cover_lines(markdown) == expected
+
+
+@pytest.mark.parametrize(
+    ("markdown", "expected"),
+    [
+        # Defender p2: the cell's line break left a space after the hyphen.
+        ('| Double- Hung    | 17.875"      |', '| Double-Hung    | 17.875"      |'),
+        # Modeled on extra-corpus lines.
+        ("Tempered - Dual- Pane", "Tempered - Dual-Pane"),
+        (
+            "Sliding & Multi- Slide Patio Door Handle",
+            "Sliding & Multi-Slide Patio Door Handle",
+        ),
+        # Suspended hyphens are real and stay.
+        ("dual- or triple-pane glass", "dual- or triple-pane glass"),
+        ("Double- and single-hung windows", "Double- and single-hung windows"),
+        # A lowercase word before the hyphen is not a split compound.
+        (
+            "Double doors- Active/ Inactive shown",
+            "Double doors- Active/ Inactive shown",
+        ),
+    ],
+)
+def test_rejoin_split_compounds(markdown: str, expected: str) -> None:
+    assert rejoin_split_compounds(markdown) == expected
