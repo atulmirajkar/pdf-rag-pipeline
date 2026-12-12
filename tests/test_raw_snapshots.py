@@ -23,10 +23,14 @@ the cleanup caused it.
 
 How to use them:
 - Day to day nothing, they run with `uv run pytest`.
+  Docling's run only with `--docling-snapshots`: its layout models give slightly
+  different output on x86-64 than on arm64, where the snapshots are written,
+  such as a heading read as plain text, so they are compared on purpose, on
+  the machine that writes them.
 - When this test fails after an upgrade, read the diff.
   If the change is acceptable, rewrite the fixtures with
-  `uv run pytest tests/test_raw_snapshots.py --force-regen` and commit them
-  with the upgrade, otherwise stay on the pinned version.
+  `uv run pytest tests/test_raw_snapshots.py --docling-snapshots --force-regen`
+  and commit them with the upgrade, otherwise stay on the pinned version.
 - When writing a test that needs converter output, copy the lines from the
   folder of the converter it serves.
 """
@@ -36,6 +40,7 @@ from pathlib import Path
 
 import pymupdf
 import pytest
+from _pytest.mark import ParameterSet
 from pytest_regressions.file_regression import FileRegressionFixture
 
 from catalog_rag.registry import CONVERTERS
@@ -70,7 +75,17 @@ def converted(converter_name: str, source: str) -> dict[int, str]:
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("converter_name", CONVERTERS)
+def converter_cases() -> list[ParameterSet]:
+    """One case per registered converter, Docling's only on request."""
+    return [
+        pytest.param(name, marks=[pytest.mark.docling_snapshot])
+        if name == "docling"
+        else pytest.param(name)
+        for name in CONVERTERS
+    ]
+
+
+@pytest.mark.parametrize("converter_name", converter_cases())
 @pytest.mark.parametrize(("source", "page_number"), answer_key_pages())
 def test_raw_markdown_matches_snapshot(
     converter_name: str,
