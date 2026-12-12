@@ -396,3 +396,35 @@ def test_real_wide_size_table_row_raises(
 
     assert err.value.limit == 510
     assert err.value.token_count == 845
+
+
+def defender_size_row(window_style: str) -> str:
+    """Return one row of the Defender size table, as Docling wrote it.
+
+    Docling splits the label across its line break, so the double-hung row
+    starts with "Double- Hung".
+    """
+    page = DOCLING_SNAPSHOTS / "defender-series-vinyl-windows-spec-sheet.pdf" / "p2.md"
+    for line in page.read_text().splitlines():
+        if line.startswith(f"| {window_style} "):
+            return line
+    raise LookupError(window_style)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("other_style", ["Sliding", "Single-Hung"])
+def test_real_question_is_closest_to_its_own_row(
+    bge_small: SentenceTransformerEmbedder, other_style: str
+) -> None:
+    # Single-Hung is the hard case: it differs from Double-Hung in one cell.
+    rows = [defender_size_row("Double- Hung"), defender_size_row(other_style)]
+
+    # One vector for the question, and a 2 x 384 array with one row per table row,
+    # which unpacks into the Double-Hung vector and the other style's vector.
+    question = np.array(bge_small.embed_query(QUESTION))
+    own_row, other_row = np.array(bge_small.embed_documents(rows))
+
+    # The vectors have norm 1, so the dot product is the cosine similarity that
+    # pgvector ranks by: 0.699 for Double-Hung against 0.641 for Single-Hung
+    # and 0.573 for Sliding.
+    assert question @ own_row > question @ other_row
