@@ -43,6 +43,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from catalog_rag.embeddings import get_embedder
+
 DEFAULT_DOCS_DIR = Path(__file__).parent / "docs"
 SUPPORTED_SUFFIXES = {".md", ".txt"}
 DATABASE_URL = os.environ.get(
@@ -104,10 +106,21 @@ def chunk_text(text: str, source: str) -> list[dict[str, Any]]:
 def embed_texts(texts: list[str]) -> list[list[float]]:
     """Return one embedding vector per input text, in the same order.
 
-    Think about: batching, rate limits / retries, API errors, and keeping the
-    vector dimensionality consistent.
+    The default local model embeds the texts as documents, in batches of 32,
+    with every vector of the model's dimension and norm 1.
+    A local model has no rate limits or network errors once it is downloaded.
+
+    Args:
+        texts: Chunk texts, each within the model's token budget.
+
+    Returns:
+        One vector per text, in input order.
+
+    Raises:
+        InputTooLongError: If a text is longer than the model's token budget,
+            instead of the model silently cutting its end.
     """
-    raise NotImplementedError("TODO(candidate): implement embed_texts")
+    return get_embedder().embed_documents(texts)
 
 
 def ingest(docs_dir: Path) -> None:

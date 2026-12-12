@@ -47,6 +47,8 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 # src is collected for docstring examples, so they cannot drift from the code.
 testpaths = ["tests", "src"]
+# The root CLIs, such as screen.py, are modules the tests import.
+pythonpath = ["."]
 addopts = ["--strict-markers", "--doctest-modules"]
 # pymupdf's SWIG bindings warn on import under Python 3.12, nothing to fix on our side.
 filterwarnings = [
