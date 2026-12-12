@@ -4,7 +4,13 @@ import re
 
 import pytest
 
-from catalog_rag.embeddings import DEFAULT_EMBEDDING_MODEL, MODELS, spec_for
+from catalog_rag.embeddings import (
+    DEFAULT_EMBEDDING_MODEL,
+    MODELS,
+    embedder_for_identity,
+    get_embedder,
+    spec_for,
+)
 
 
 def test_default_model_is_bge_small() -> None:
@@ -51,3 +57,54 @@ def test_unknown_name_lists_valid_names_in_order() -> None:
         spec_for("bge-large")
 
     assert "bge-small, e5-small, gte-small, minilm" in str(err.value)
+
+
+def test_identity_is_name_and_full_pinned_revision() -> None:
+    assert (
+        get_embedder("bge-small").identity
+        == "bge-small@5c38ec7c405ec4b44b94cc5a9bb96e735b38267a"
+    )
+
+
+def test_default_embedder_is_bge_small() -> None:
+    assert get_embedder().identity.startswith("bge-small@")
+
+
+@pytest.mark.parametrize("name", sorted(MODELS))
+def test_same_name_gives_the_same_instance(name: str) -> None:
+    # One instance per model means the weights load at most once per process.
+    assert get_embedder(name) is get_embedder(name)
+
+
+def test_default_and_its_name_share_one_instance() -> None:
+    assert get_embedder() is get_embedder(DEFAULT_EMBEDDING_MODEL)
+
+
+def test_unknown_embedder_name_lists_valid_names() -> None:
+    with pytest.raises(ValueError, match="bge-small, e5-small, gte-small, minilm"):
+        get_embedder("bge-large")
+
+
+@pytest.mark.parametrize("name", sorted(MODELS))
+def test_stored_identity_gives_back_its_embedder(name: str) -> None:
+    identity = get_embedder(name).identity
+
+    assert embedder_for_identity(identity) is get_embedder(name)
+
+
+@pytest.mark.parametrize(
+    "identity",
+    [
+        # An older bge-small commit: same name, different model files.
+        "bge-small@0000000000000000000000000000000000000000",
+        # A model this code no longer knows.
+        "bge-large@5c38ec7c405ec4b44b94cc5a9bb96e735b38267a",
+        # Not an identity at all.
+        "bge-small",
+    ],
+)
+def test_identity_this_code_cannot_reproduce_says_to_rebuild(identity: str) -> None:
+    with pytest.raises(ValueError, match="rebuild the store") as err:
+        embedder_for_identity(identity)
+
+    assert identity in str(err.value)

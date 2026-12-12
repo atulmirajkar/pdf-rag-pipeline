@@ -7,7 +7,7 @@ live in the spec and nowhere else.
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cache, cached_property
 from typing import TYPE_CHECKING, Literal, Protocol
 
 # Importing sentence-transformers loads torch, about 5 seconds, so it is
@@ -383,3 +383,56 @@ class SentenceTransformerEmbedder:
     @cached_property
     def _model(self) -> SentenceEncoder:
         return self._load_model(self._spec)
+
+
+def get_embedder(name: str = DEFAULT_EMBEDDING_MODEL) -> Embedder:
+    """Return the embedder for a model name, one shared instance per model.
+
+    Every caller in a process gets the same instance, so the weights load at
+    most once, however many times ingest or query asks for the model.
+
+    Args:
+        name: Short model name, such as "bge-small".
+
+    Returns:
+        The embedder; its model loads on first use.
+
+    Raises:
+        ValueError: If no model is registered under the name; the message
+            lists the valid names.
+    """
+    # The cache sits on a helper keyed by the resolved name, so get_embedder()
+    # and get_embedder("bge-small") share one instance instead of two.
+    return _shared_embedder(name)
+
+
+@cache
+def _shared_embedder(name: str) -> Embedder:
+    return SentenceTransformerEmbedder(spec_for(name))
+
+
+def embedder_for_identity(identity: str) -> Embedder:
+    """Return the embedder that produced vectors with a stored identity.
+
+    A question must be embedded by the same model files as the stored chunks,
+    or its vector is compared against numbers from a different model.
+
+    Args:
+        identity: The identity stored with the chunks, such as
+            "bge-small@5c38ec7c405ec4b44b94cc5a9bb96e735b38267a".
+
+    Returns:
+        The embedder for that model.
+
+    Raises:
+        ValueError: If this code cannot reproduce the identity: an unknown
+            model, another revision of a known one, or a malformed value.
+    """
+    name, _, revision = identity.partition("@")
+    spec = MODELS.get(name)
+    if spec is None or spec.revision != revision:
+        raise ValueError(
+            f"the store was built with {identity!r}, which this code cannot "
+            "reproduce; rebuild the store by running ingest.py"
+        )
+    return get_embedder(name)
