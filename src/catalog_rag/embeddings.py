@@ -8,12 +8,14 @@ live in the spec and nowhere else.
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import cached_property
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 
 # Importing sentence-transformers loads torch, about 5 seconds, so it is
 # imported for type hints only here and for real on the first model load.
 # Chunking, storage and the unit tests import this module without paying that.
 if TYPE_CHECKING:
+    import numpy as np
+    import numpy.typing as npt
     from sentence_transformers import SentenceTransformer
 
 
@@ -182,6 +184,18 @@ class SentenceEncoder(Protocol):
         """Return the vector length, or None if the model does not say."""
         ...
 
+    def encode(
+        self,
+        inputs: Sequence[str],
+        *,
+        batch_size: int,
+        show_progress_bar: bool,
+        convert_to_numpy: Literal[True],
+        normalize_embeddings: bool,
+    ) -> "npt.NDArray[np.float32]":
+        """Encode texts, one row per text, in input order."""
+        ...
+
 
 def load_sentence_transformer(
     spec: EmbeddingSpec, device: str
@@ -257,6 +271,49 @@ class SentenceTransformerEmbedder:
                 f"model {self._spec.model_id} does not report its embedding dimension"
             )
         return dimension
+
+    def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
+        """Embed chunk texts with the document prefix, in input order.
+
+        Args:
+            texts: Chunk texts, such as a Defender size-table row.
+
+        Returns:
+            One unit-length vector per text, empty for no texts.
+        """
+        if not texts:
+            return []
+        prefix = self._spec.document_prefix
+        return self._encode([prefix + text for text in texts])
+
+    def embed_query(self, text: str) -> list[float]:
+        """Embed a question with the query prefix.
+
+        Args:
+            text: The question, such as "maximum width of a Defender
+                double-hung window".
+
+        Returns:
+            A unit-length vector.
+        """
+        return self._encode([self._spec.query_prefix + text])[0]
+
+    def _encode(self, inputs: Sequence[str]) -> list[list[float]]:
+        # Normalized vectors make cosine similarity equal the dot product.
+        # All four models normalize in their own pipeline already, asking
+        # again keeps a future model without that step correct.
+        # 32 is the library default, made explicit; the library sorts inputs
+        # by length before batching, so short headings and long table rows
+        # are not padded together.
+        vectors = self._model.encode(
+            inputs,
+            batch_size=32,
+            show_progress_bar=False,
+            convert_to_numpy=True,
+            normalize_embeddings=True,
+        )
+        rows: list[list[float]] = vectors.tolist()
+        return rows
 
     @cached_property
     def _model(self) -> SentenceEncoder:

@@ -7,9 +7,10 @@ from fakes import FakeEmbedder
 
 from catalog_rag.embeddings import Embedder, InputTooLongError
 
-# Cut from the Impervia and Defender spec sheets, so the fake sees real chunk text.
-VENT_CASEMENT_ROW = "Vent Casement | 17-1/2 | 35-1/2 | 17-1/2 | 71-1/2"
-DOUBLE_HUNG_ROW = "Double-Hung | 37-1/2 | 49-1/2 | 41-1/2 | 77-1/2"
+# The first five columns of two rows of the Docling raw snapshots, so the fake
+# sees real chunk text: Impervia page 2 and Defender page 2.
+VENT_CASEMENT_ROW = '| Vent Casement | 17-1/2" | 20" | 37-1/2" 8 | 79-1/2" |'
+DOUBLE_HUNG_ROW = '| Double- Hung | 17.875" | 28.75" | 53.125" | 76" |'
 
 
 def test_fake_satisfies_the_protocol() -> None:
@@ -60,7 +61,7 @@ def test_empty_input_gives_no_vectors() -> None:
 
 @pytest.mark.parametrize(
     ("text", "expected"),
-    [("", 0), ("Vent Casement", 2), (VENT_CASEMENT_ROW, 10)],
+    [("", 0), ("Vent Casement", 2), (VENT_CASEMENT_ROW, 13)],
 )
 def test_tokens_are_whitespace_separated_words(text: str, expected: int) -> None:
     assert FakeEmbedder().count_tokens(text) == expected
