@@ -5,12 +5,10 @@ the local-only extra corpus where named.
 """
 
 from collections.abc import Mapping
-from pathlib import Path
 
 import pytest
+from snapshots import normalized_snapshot
 
-from catalog_rag.convert import PageMarkdown
-from catalog_rag.docling_converter import DoclingConverter
 from catalog_rag.footnotes import (
     FootnoteLink,
     LinkedText,
@@ -65,17 +63,6 @@ from catalog_rag.footnotes import (
 )
 def test_find_markers(text: str, expected: tuple[int, ...]) -> None:
     assert find_markers(text) == expected
-
-
-SNAPSHOTS = Path(__file__).parent / "fixtures" / "raw" / "docling"
-
-
-def normalized_snapshot(source: str, page_number: int) -> str:
-    """Docling's raw snapshot of an answer-key page after its cleanup."""
-    markdown = (SNAPSHOTS / source / f"p{page_number}.md").read_text(encoding="utf-8")
-    page = PageMarkdown(page_number=page_number, markdown=markdown, ocr=False)
-    converter = DoclingConverter()
-    return converter.post_process(converter.clean(page)).markdown
 
 
 def test_impervia_footnotes_are_list_items() -> None:
