@@ -1,0 +1,144 @@
+"""Tests for the ingest command line, which for now prints its chunks.
+
+Small docs folders hold markdown files modeled on the answer key, so these run
+without converting a PDF; one slow test runs on `docs/`.
+"""
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import ingest
+
+DOCS = Path(__file__).parent.parent / "docs"
+
+
+@dataclass(frozen=True, slots=True)
+class WordCounter:
+    """A token counter with no embedding methods, so nothing can be embedded."""
+
+    max_input_tokens: int = 510
+
+    def count_tokens(self, text: str) -> int:
+        """Count whitespace-separated words."""
+        return len(text.split())
+
+
+@pytest.fixture(autouse=True)
+def counter_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ingest, "get_embedder", lambda name: WordCounter())
+
+
+def write_docs(root: Path, files: dict[str, bytes]) -> Path:
+    for name, content in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    return root
+
+
+COLORS = (
+    b"## Colors\n\nWhite\n\n| Style | Width |\n|---|---|\n| Vent Awning | 20 in |\n"
+)
+WARRANTY = (
+    b"## Warranty\n\nBacked by one of the strongest limited lifetime warranties.\n"
+)
+
+
+def run(
+    capsys: pytest.CaptureFixture[str], argv: list[str]
+) -> tuple[int, list[dict[str, Any]], str]:
+    """Run the command, returning its exit code, JSON lines and stderr."""
+    code = ingest.main(argv)
+    out, err = capsys.readouterr()
+    return code, [json.loads(line) for line in out.splitlines()], err
+
+
+def test_dump_prints_every_chunk_and_parent_as_json(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    docs = write_docs(tmp_path, {"dealer-a/spec.md": COLORS})
+    code, records, _ = run(capsys, ["--docs", str(docs), "--dump-chunks"])
+    assert code == 0
+    assert [(r["record"], r["id"]) for r in records] == [
+        ("chunk", "dealer-a/spec.md::p1::body::0"),
+        ("chunk", "dealer-a/spec.md::p1::table_row::0"),
+        ("parent", "dealer-a/spec.md::p1::table::0"),
+    ]
+    row = records[1]
+    assert row["text"] == "Vent Awning | Width: 20 in"
+    assert row["embed_text"] == "spec | page 1 | Colors | Vent Awning | Width: 20 in"
+    assert row["metadata"]["parent_id"] == "dealer-a/spec.md::p1::table::0"
+    assert records[2]["source"] == "dealer-a/spec.md"
+    assert records[2]["page"] == 1
+
+
+def test_counts_per_source_page_and_kind_go_to_stderr(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    docs = write_docs(tmp_path, {"dealer-a/spec.md": COLORS, "warranty.md": WARRANTY})
+    _, _, err = run(capsys, ["--docs", str(docs), "--dump-chunks"])
+    assert err.splitlines()[-4:] == [
+        "source            page  body  table_row  footnote  table",
+        "dealer-a/spec.md     1     1          1         0      1",
+        "warranty.md          1     1          0         0      0",
+        "total                      2          1         0      1",
+    ]
+
+
+def test_two_runs_print_identical_output(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    docs = write_docs(tmp_path, {"dealer-a/spec.md": COLORS, "warranty.md": WARRANTY})
+    first = run(capsys, ["--docs", str(docs), "--dump-chunks"])
+    assert run(capsys, ["--docs", str(docs), "--dump-chunks"]) == first
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        # Not UTF-8, so the loader cannot read it.
+        b"## Colors\n\nWhite \xff\n",
+        # One paragraph over max_tokens, so the file cannot be chunked.
+        b"## Warranty\n\n" + b" ".join([b"word"] * 411) + b"\n",
+    ],
+)
+def test_failed_file_is_skipped_and_the_run_exits_1(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], bad: bytes
+) -> None:
+    docs = write_docs(tmp_path, {"bad.md": bad, "warranty.md": WARRANTY})
+    code, records, err = run(capsys, ["--docs", str(docs), "--dump-chunks"])
+    assert code == 1
+    assert {r["metadata"]["source"] for r in records} == {"warranty.md"}
+    assert "failed: bad.md" in err
+
+
+def test_dump_flag_is_required_until_ingest_embeds(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        ingest.main(["--docs", str(tmp_path)])
+    assert exit_info.value.code == 2
+
+
+def test_missing_docs_folder_is_a_usage_error(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        ingest.main(["--docs", str(tmp_path / "missing"), "--dump-chunks"])
+    assert exit_info.value.code == 2
+
+
+@pytest.mark.slow
+def test_dump_on_the_answer_key(capsys: pytest.CaptureFixture[str]) -> None:
+    code, records, err = run(capsys, ["--docs", str(DOCS), "--dump-chunks"])
+    assert code == 0
+    sources = {r["metadata"]["source"] for r in records if r["record"] == "chunk"}
+    assert sources == {
+        "defender-series-vinyl-windows-spec-sheet.pdf",
+        "impervia-spec-sheet-pros.pdf",
+    }
+    assert not any(r["metadata"]["ocr"] for r in records if r["record"] == "chunk")
+    # Impervia p2: 6 body chunks, the 12 rows of its table and the table.
+    assert ["impervia-spec-sheet-pros.pdf", "2", "6", "12", "0", "1"] in [
+        line.split() for line in err.splitlines()
+    ]

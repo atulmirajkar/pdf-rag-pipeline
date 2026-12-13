@@ -13,7 +13,12 @@ from snapshots import normalized_snapshot
 from catalog_rag.chunking import context_prefix
 from catalog_rag.convert import LoadedDocument, PageMarkdown
 from catalog_rag.footnotes import Footnote, PageWithFootnotes, link_footnotes
-from catalog_rag.pages import ChunkRecords, chunk_document, chunk_page
+from catalog_rag.pages import (
+    ChunkRecords,
+    chunk_document,
+    chunk_documents,
+    chunk_page,
+)
 
 IMPERVIA = "impervia-spec-sheet-pros.pdf"
 DEFENDER = "defender-series-vinyl-windows-spec-sheet.pdf"
@@ -177,3 +182,14 @@ def test_document_links_footnotes_across_its_pages() -> None:
 def test_document_without_pages_has_no_chunks() -> None:
     empty = LoadedDocument(source="dealer-a/empty.md", path=Path("empty.md"), pages=())
     assert chunk_document(empty, BGE_SMALL) == ChunkRecords(chunks=(), parents=())
+
+
+def test_documents_that_cannot_be_chunked_are_reported_and_skipped() -> None:
+    # One paragraph over bge-small's 410 tokens of chunk text.
+    long_page = PageMarkdown(
+        page_number=1, markdown="## Warranty\n\n" + " ".join(["word"] * 411), ocr=False
+    )
+    bad = LoadedDocument(source="bad.md", path=Path("bad.md"), pages=(long_page,))
+    corpus = chunk_documents([bad, snapshot_document(DEFENDER)], BGE_SMALL)
+    assert corpus.failed_sources == frozenset({"bad.md"})
+    assert {c.metadata["source"] for c in corpus.records.chunks} == {DEFENDER}

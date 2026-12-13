@@ -7,7 +7,8 @@ way whatever the kind, and its embedded text is the context prefix followed by
 its text, `impervia spec sheet pros | page 2 | Product Specifications | ...`.
 """
 
-from collections.abc import Sequence
+import logging
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -28,6 +29,8 @@ from catalog_rag.tables import (
     table_records,
 )
 from catalog_rag.tokens import CONTEXT_PREFIX_BUDGET, TokenCounter, chunk_limits
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,6 +57,54 @@ class ChunkRecords:
 
     chunks: tuple[PageChunk, ...]
     parents: tuple[TableParent, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class CorpusRecords:
+    """The chunks and parents of every document that could be chunked.
+
+    Attributes:
+        records: Each chunked document's chunks and parents, in document order.
+        failed_sources: Documents left out because a chunk could not fit, so a
+            storage sync keeps their previous rows and the run can exit 1.
+    """
+
+    records: ChunkRecords
+    failed_sources: frozenset[str]
+
+
+def chunk_documents(
+    documents: Iterable[LoadedDocument], counter: TokenCounter
+) -> CorpusRecords:
+    """Chunk every document, leaving out the ones that cannot be chunked.
+
+    One document that cannot be chunked, such as the ProDealer guide p9 whose
+    149-token cell does not fit all-MiniLM-L6-v2, does not stop the others,
+    as a file that fails to convert does not.
+
+    Args:
+        documents: Loaded documents, in source order.
+        counter: The embedding model's token counter.
+
+    Returns:
+        The chunks and parents, and the sources left out.
+    """
+    chunks: list[PageChunk] = []
+    parents: list[TableParent] = []
+    failed: set[str] = set()
+    for document in documents:
+        try:
+            records = chunk_document(document, counter)
+        except ValueError as err:
+            logger.error("Left out, its chunks cannot be built: %s", err)
+            failed.add(document.source)
+            continue
+        chunks.extend(records.chunks)
+        parents.extend(records.parents)
+    return CorpusRecords(
+        records=ChunkRecords(chunks=tuple(chunks), parents=tuple(parents)),
+        failed_sources=frozenset(failed),
+    )
 
 
 def chunk_document(document: LoadedDocument, counter: TokenCounter) -> ChunkRecords:
