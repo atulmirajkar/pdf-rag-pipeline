@@ -180,3 +180,75 @@ def test_stored_metadata_rejects_another_model() -> None:
 
     with pytest.raises(StoreMismatchError, match=FOOTNOTE_8_ID):
         stored_metadata(chunk, BGE_SMALL.identity)
+
+
+def test_contains_matches_case_insensitively() -> None:
+    store = MemoryStore(rows(), BGE_SMALL)
+
+    results = store.search(QUESTION, k=3, contains=["VENT CASEMENT"])
+
+    # The row writes "Vent Casement", the footnote "Vent casement".
+    assert ids(results) == [VENT_CASEMENT_ID, FOOTNOTE_8_ID]
+
+
+def test_contains_matches_any_of_several_strings() -> None:
+    store = MemoryStore(rows(), BGE_SMALL)
+
+    results = store.search(QUESTION, k=3, contains=["35-1/2", "17.875"])
+
+    assert ids(results) == [FOOTNOTE_8_ID, DOUBLE_HUNG_ID]
+
+
+def test_contains_filters_before_taking_k() -> None:
+    store = MemoryStore(rows(), BGE_SMALL)
+
+    # The vent casement row scores highest but does not hold the string.
+    results = store.search(QUESTION, k=1, contains=["17.875"])
+
+    assert ids(results) == [DOUBLE_HUNG_ID]
+
+
+def test_contains_without_a_match_returns_nothing() -> None:
+    store = MemoryStore(rows(), BGE_SMALL)
+
+    assert store.search(QUESTION, k=3, contains=["12604"]) == []
+
+
+def test_contains_an_empty_list_matches_nothing() -> None:
+    # Rows holding any of no strings are none; a caller with no identifiers
+    # skips the identifier search instead of getting a second dense search.
+    store = MemoryStore(rows(), BGE_SMALL)
+
+    assert store.search(QUESTION, k=3, contains=[]) == []
+
+
+def test_contains_rejects_an_empty_string() -> None:
+    store = MemoryStore(rows(), BGE_SMALL)
+
+    with pytest.raises(ValueError, match="empty string"):
+        store.search(QUESTION, k=3, contains=["35-1/2", ""])
+
+
+def test_contains_is_a_plain_substring() -> None:
+    # Rejecting 126045 for 12604 is the query step's job, on the returned rows.
+    fl_number = Row("a.pdf::p1::table_row::0", "FL #: 126045", [1.0, 0.0, 0.0])
+    store = MemoryStore([fl_number], BGE_SMALL)
+
+    assert ids(store.search(QUESTION, k=1, contains=["12604"])) == [fl_number.id]
+
+
+@pytest.mark.parametrize("pattern", ["%", "_", "\\", "'", "17_1/2", "17%"])
+def test_contains_treats_pattern_characters_literally(pattern: str) -> None:
+    # SQL LIKE reads % and _ as wildcards and \ as an escape; the filter must
+    # not, so the Postgres store gets the same cases.
+    store = MemoryStore(rows(), BGE_SMALL)
+
+    assert store.search(QUESTION, k=3, contains=[pattern]) == []
+
+
+def test_contains_matches_a_quote_literally() -> None:
+    store = MemoryStore(rows(), BGE_SMALL)
+
+    results = store.search(QUESTION, k=3, contains=['37-1/2"'])
+
+    assert ids(results) == [VENT_CASEMENT_ID]

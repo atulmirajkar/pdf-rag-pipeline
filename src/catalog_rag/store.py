@@ -291,23 +291,35 @@ class MemoryStore:
         """Return the model the chunks were embedded with, None when empty."""
         return self._model.identity if self._rows else None
 
-    def search(self, vector: Sequence[float], k: int) -> list[SearchResult]:
+    def search(
+        self,
+        vector: Sequence[float],
+        k: int,
+        contains: Sequence[str] | None = None,
+    ) -> list[SearchResult]:
         """Return the k chunks nearest to a question vector.
 
         Args:
             vector: The question's vector, unit length, from the store's model.
             k: How many results to return, at least 1.
+            contains: When given, only chunks whose text holds at least one of
+                these strings, ignoring case, such as ["12604", "0.15-0.47"]
+                for the identifiers of a question.
 
         Returns:
             Up to k results, highest score first, equal scores by id.
 
         Raises:
-            ValueError: If k is below 1.
+            ValueError: If k is below 1 or contains holds an empty string.
             StoreMismatchError: If the store is empty or the vector has
                 another dimension.
         """
         if k < 1:
             raise ValueError(f"k must be at least 1, got {k}")
+        if contains is not None and "" in contains:
+            raise ValueError(
+                "contains holds an empty string, which matches every chunk"
+            )
         if not self._rows:
             raise StoreMismatchError(
                 "the in-memory store is empty: no chunks were ingested"
@@ -320,10 +332,17 @@ class MemoryStore:
         # Both sides are unit vectors, so the dot product is the cosine
         # similarity that Postgres reports as 1 - cosine distance.
         scores = self._vectors @ np.asarray(vector, dtype=np.float64)
+        # Positions of the chunks a search may return, all of them without
+        # contains.
+        candidates: Sequence[int] = range(len(self._rows))
+        if contains is not None:
+            candidates = [
+                i for i in candidates if _holds_any(self._rows[i].text, contains)
+            ]
         # Highest score first, then id: the k smallest (-score, id) pairs.
         nearest = heapq.nsmallest(
             k,
-            range(len(self._rows)),
+            candidates,
             key=lambda i: (-scores[i], self._rows[i].id),
         )
         return [
@@ -335,6 +354,30 @@ class MemoryStore:
             )
             for i in nearest
         ]
+
+
+def _holds_any(text: str, strings: Sequence[str]) -> bool:
+    r"""Tell whether a text holds any of the strings, ignoring case.
+
+    A plain substring, the same test as `strpos(lower(text), lower(s)) > 0` in
+    Postgres, so `%`, `_` and `\` are ordinary characters and both stores
+    return the same rows.
+    Whole-token matching is left to the caller: "12604" is also found in
+    "FL #: 126045".
+
+    Args:
+        text: A chunk's display text.
+        strings: The strings to look for, none empty.
+
+    Returns:
+        True when at least one string occurs in the text.
+
+    Example:
+        >>> _holds_any('Max. Width: 37-1/2"', ["37-1/2", "12604"])
+        True
+    """
+    lowered = text.lower()
+    return any(string.lower() in lowered for string in strings)
 
 
 def _vector_matrix(
