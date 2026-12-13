@@ -8,6 +8,7 @@ footnotes and tables shown under it, holds the expected text: a matching
 source and page alone can be a neighbouring paragraph.
 """
 
+import json
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -15,6 +16,7 @@ from dataclasses import dataclass
 import pytest
 
 import ingest
+import query
 from catalog_rag.embeddings import Embedder, embedder_for_identity
 from catalog_rag.pg_store import PgStore, connect, drop_store
 from catalog_rag.rerank import CrossEncoderReranker
@@ -91,6 +93,7 @@ NEGATIVE = "What does a Defender Series window cost per square foot?"
 class Pipeline:
     """The ingested store and the models a query runs with."""
 
+    table: str
     store: PgStore
     embedder: Embedder
     reranker: CrossEncoderReranker
@@ -116,7 +119,12 @@ def pipeline(pg_url: str) -> Iterator[Pipeline]:
         store = PgStore(pg_url, tables.chunks)
         identity = store.embedding_model()
         assert identity is not None
-        yield Pipeline(store, embedder_for_identity(identity), CrossEncoderReranker())
+        yield Pipeline(
+            tables.chunks,
+            store,
+            embedder_for_identity(identity),
+            CrossEncoderReranker(),
+        )
     finally:
         with connect(pg_url) as conn:
             drop_store(conn, tables)
@@ -219,3 +227,70 @@ def test_harness_reports_hit_rate_and_mrr(pipeline: Pipeline) -> None:
     # found: MRR 0.95, measured.
     assert hits == len(reciprocal)
     assert mrr >= 0.9
+
+
+# Answer-key questions, an identifier question and the negative case.
+PARITY_QUESTIONS = [
+    *(question for question, _ in ANSWER_KEY.values()),
+    "Which product is FL 17355?",
+    NEGATIVE,
+]
+
+
+def test_the_memory_store_answers_like_postgres(pipeline: Pipeline) -> None:
+    # The same docs/ ingested in this process, as query.py --store memory does.
+    memory, embedder = query._memory_store(query.DEFAULT_DOCS, None)
+    assert embedder.identity == pipeline.embedder.identity
+
+    for question in PARITY_QUESTIONS:
+        in_postgres = pipeline.ask(question)
+        in_memory = run_query(question, memory, embedder, pipeline.reranker)
+        assert (in_memory.answered, in_memory.reason) == (
+            in_postgres.answered,
+            in_postgres.reason,
+        )
+        assert [r.id for r in in_memory.results] == [r.id for r in in_postgres.results]
+        for m, p in zip(in_memory.results, in_postgres.results, strict=True):
+            assert m.vector_score == pytest.approx(p.vector_score, abs=1e-5)
+            assert m.rerank_score == pytest.approx(p.rerank_score, abs=1e-5)
+
+
+def test_a_store_of_another_model_is_refused(
+    pipeline: Pipeline, capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = [NEGATIVE, "--table", pipeline.table, "--embedding-model", "e5-small"]
+
+    assert query.main(argv) == 1
+    err = capsys.readouterr().err
+    assert f"holds {pipeline.embedder.identity}" in err
+    assert "e5-small@" in err
+
+
+def test_an_e5_store_is_queried_with_e5_without_a_flag(
+    pg_url: str,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tables = store_tables(f"e2e_e5_{uuid.uuid4().hex[:8]}")
+    asked: list[str] = []
+
+    def recording(identity: str) -> Embedder:
+        asked.append(identity)
+        return embedder_for_identity(identity)
+
+    monkeypatch.setattr(query, "embedder_for_identity", recording)
+    try:
+        argv = ["--table", tables.chunks, "--embedding-model", "e5-small"]
+        assert ingest.main(argv) == 0
+        capsys.readouterr()
+
+        question = ANSWER_KEY["Q2"][0]
+        assert query.main([question, "--table", tables.chunks, "--json"]) == 0
+        data = json.loads(capsys.readouterr().out)
+    finally:
+        with connect(pg_url) as conn:
+            drop_store(conn, tables)
+
+    assert [identity.split("@")[0] for identity in asked] == ["e5-small"]
+    assert data["answered"] is True
+    assert data["results"][0]["id"] == f"{DEFENDER}::p2::table_row::1"
