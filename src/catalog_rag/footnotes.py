@@ -265,20 +265,20 @@ def link_footnotes(markdown_by_page: Mapping[int, str]) -> dict[int, PageWithFoo
         if target
     }
     # Kept footnotes by page, in the order used to assign chunk indexes.
-    kept: dict[int, tuple[Footnote, ...]] = {}
+    kept_footnotes: dict[int, tuple[Footnote, ...]] = {}
     for page, footnotes in found.items():
         page_footnotes: list[Footnote] = []
         for footnote in footnotes:
             if not footnote.plain or (page, footnote) in linked:
                 page_footnotes.append(footnote)
-        kept[page] = tuple(page_footnotes)
+        kept_footnotes[page] = tuple(page_footnotes)
     # Step 4: number the kept footnotes per page, the index a link token and
     # the footnote's chunk id use.
     # For Impervia: footnote 2 is the second kept footnote on p3, index 1, so
     # its chunk is `impervia-spec-sheet-pros.pdf::p3::footnote::1`.
     indexes: dict[_Placed, int] = {
         (page, footnote): index
-        for page, footnotes in kept.items()
+        for page, footnotes in kept_footnotes.items()
         for index, footnote in enumerate(footnotes)
     }
     # Step 5: write each page's body: kept footnote lines blank, so body lines
@@ -288,16 +288,20 @@ def link_footnotes(markdown_by_page: Mapping[int, str]) -> dict[int, PageWithFoo
     # footnote lines of p3 become empty lines.
     pages: dict[int, PageWithFootnotes] = {}
     for page, page_lines in lines.items():
-        kept_lines: set[int] = {footnote.line for footnote in kept[page]}
+        kept_footnote_lines: set[int] = {
+            footnote.line for footnote in kept_footnotes[page]
+        }
         body: list[str] = []
         for line_number, line in enumerate(page_lines):
-            if line_number in kept_lines:
+            if line_number in kept_footnote_lines:
                 body.append("")
             elif (line_targets := targets.get((page, line_number))) is not None:
                 body.append(_link_line(line, line_targets, indexes))
             else:
                 body.append(line)
-        pages[page] = PageWithFootnotes(footnotes=kept[page], body="\n".join(body))
+        pages[page] = PageWithFootnotes(
+            footnotes=kept_footnotes[page], body="\n".join(body)
+        )
     return pages
 
 
