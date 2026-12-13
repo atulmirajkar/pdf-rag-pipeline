@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from catalog_rag.chunking import context_prefix
+from catalog_rag.embeddings import Embedder
 from catalog_rag.rerank import Reranker
 from catalog_rag.store import SearchResult, Store, StoredRecord
 
@@ -403,4 +404,155 @@ def expand(results: Sequence[Reranked], store: Store) -> list[tuple[Expansion, .
 def _expansion(record: StoredRecord, kind: ExpansionKind) -> Expansion:
     return Expansion(
         record.id, record.metadata["source"], record.metadata["page"], kind, record.text
+    )
+
+
+# Results shown for a question, the top k of the reranked pool.
+DEFAULT_K = 5
+
+
+@dataclass(frozen=True, slots=True)
+class QueryOptions:
+    """How many results to show, and an optional threshold override.
+
+    Attributes:
+        k: Results shown, and the ones a question identifier must be in.
+        min_score: Overrides the reranker spec's threshold for experiments,
+            None to use the spec's 3.5.
+    """
+
+    k: int = DEFAULT_K
+    min_score: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Result:
+    """One shown result, with its citation and what it needs below it.
+
+    Attributes:
+        rank: 1 for the best.
+        id: Such as "impervia-spec-sheet-pros.pdf::p2::table_row::2".
+        source: The file it comes from, such as "impervia-spec-sheet-pros.pdf".
+        page: Its 1-based page; with source, the citation.
+        kind: "body", "table_row" or "footnote".
+        section: The heading it sits under, None when it has none.
+        text: The display text, without the context prefix.
+        rerank_score: The cross-encoder's raw logit.
+        vector_score: The cosine with the question, also for rows only the
+            identifier lane found.
+        expansions: Footnotes and a table shown under it.
+    """
+
+    rank: int
+    id: str
+    source: str
+    page: int
+    kind: str
+    section: str | None
+    text: str
+    rerank_score: float
+    vector_score: float
+    expansions: tuple[Expansion, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class QueryResponse:
+    """The answer to one question: results, or a refusal with its reason.
+
+    Attributes:
+        question: The question as asked.
+        answered: False when the documents do not answer it.
+        reason: Why, from the gate: "score", "identifier" or "below
+            threshold".
+        best_score: The best rerank score, such as -0.65 for N1, the price
+            per square foot, which is refused.
+        results: The top k, empty when not answered.
+    """
+
+    question: str
+    answered: bool
+    reason: GateReason
+    best_score: float
+    results: tuple[Result, ...]
+
+
+def run_query(
+    question: str,
+    store: Store,
+    embedder: Embedder,
+    reranker: Reranker,
+    options: QueryOptions | None = None,
+) -> QueryResponse:
+    """Answer one question from the store, the one entry point for queries.
+
+    Step 1: the question's identifiers and its vector, before the store is
+    read, so the snapshot stays short.
+    Step 2: inside one snapshot, the candidate pool, rerank, gate and, for
+    an answered question, the expansions of the top k; a re-ingest running
+    meanwhile cannot hand a result a footnote from another ingest.
+    Step 3: the top k as results with their citations; identical text from
+    two sources stays two results, each with its own source and page.
+
+    Args:
+        question: The question as asked, such as Q4 "How much more
+            impact-resistant is Impervia fiberglass than Andersen Fibrex, and
+            how was it tested?".
+        store: The store to read, embedded with the embedder's model.
+        embedder: The model the store was built with.
+        reranker: The cross-encoder, or a fake in tests.
+        options: k and a threshold override, the defaults when None.
+
+    Returns:
+        The results, or a refusal with the best score and its reason.
+
+    Raises:
+        ValueError: If the question is empty or k is below 1.
+        StoreMismatchError: If the store is empty or holds another
+            dimension, with the message naming the fix.
+    """
+    chosen = options or QueryOptions()
+    if not question.strip():
+        raise ValueError("the question is empty")
+    if chosen.k < 1:
+        raise ValueError(f"k must be 1 or more, got {chosen.k}")
+    min_score = (
+        reranker.spec.min_score if chosen.min_score is None else chosen.min_score
+    )
+
+    # Step 1: no store reads yet.
+    identifiers = question_identifiers(question)
+    vector = embedder.embed_query(question)
+
+    # Step 2: every read of this question in one snapshot.
+    with store.read():
+        pool = candidates(store, vector, identifiers)
+        reranked = rerank(question, pool, reranker)
+        decision = gate(reranked, identifiers, min_score, chosen.k)
+        shown = reranked[: chosen.k] if decision.answered else []
+        expansions = expand(shown, store)
+
+    # Step 3: results in rank order, each with its expansions.
+    results = tuple(
+        _result(rank, r, under)
+        for rank, (r, under) in enumerate(zip(shown, expansions, strict=True), 1)
+    )
+    return QueryResponse(
+        question, decision.answered, decision.reason, decision.best_score, results
+    )
+
+
+def _result(rank: int, reranked: Reranked, under: tuple[Expansion, ...]) -> Result:
+    candidate = reranked.candidate
+    metadata = candidate.metadata
+    return Result(
+        rank=rank,
+        id=candidate.id,
+        source=metadata["source"],
+        page=metadata["page"],
+        kind=metadata["kind"],
+        section=metadata["section"],
+        text=candidate.text,
+        rerank_score=reranked.rerank_score,
+        vector_score=candidate.score,
+        expansions=under,
     )
