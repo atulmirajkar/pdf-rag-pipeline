@@ -3,10 +3,15 @@
 
     python query.py "What is the maximum width of a Defender Series double-hung window?"
     python query.py "Which product is FL 17355?" -k 3
-    python query.py "..." --table chunks_e5_small     # a store built with e5-small
+    python query.py "..." --table chunks_e5_small     # built with e5-small
+    python query.py "..." --json                      # whole, for programs
+    python query.py "..." --store memory --docs docs  # no database
 
-The question is embedded with the model the store was built with, so no
-model flag is needed; --embedding-model only checks that the store holds it.
+The question is embedded with the model the Postgres store was built with, so
+no model flag is needed; --embedding-model only checks that the store holds it.
+--store memory converts, chunks and embeds --docs in this process, with
+--embedding-model or bge-small, and answers as the Postgres store of the same
+chunks does; it is slow, since every file is converted on every call.
 Each result shows its rank, rerank score, cosine, source, page, kind and id,
 then its text, then the footnotes and table it needs, each with its own page.
 A question the documents do not answer prints "No relevant results" and exits
@@ -17,24 +22,36 @@ import argparse
 import logging
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
+from catalog_rag.convert import load_documents
+from catalog_rag.embedded import embed_chunks
 from catalog_rag.embeddings import (
+    DEFAULT_EMBEDDING_MODEL,
     MODELS,
     Embedder,
     embedder_for_identity,
     get_embedder,
 )
-from catalog_rag.output import text_lines
+from catalog_rag.output import response_json, text_lines
+from catalog_rag.pages import chunk_documents
 from catalog_rag.pg_store import DATABASE_URL, PgStore, StoreUnavailableError
+from catalog_rag.registry import CONVERTERS, DEFAULT_CONVERTER
 from catalog_rag.rerank import CrossEncoderReranker
 from catalog_rag.search import DEFAULT_K, QueryOptions, run_query
 from catalog_rag.store import (
     DEFAULT_TABLE,
+    MemoryStore,
+    Store,
     StoreMismatchError,
     StoreModel,
     empty_store_message,
     mismatch_message,
 )
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_DOCS = Path(__file__).parent / "docs"
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -49,33 +66,101 @@ def main(argv: Sequence[str] | None = None) -> int:
     """
     parser = _parser()
     args = parser.parse_args(argv)
-    if not args.question.strip():
-        parser.error("the question is empty")
-    if args.k < 1:
-        parser.error(f"-k must be 1 or more, got {args.k}")
+    _check_args(parser, args)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
 
-    table = args.table or DEFAULT_TABLE
-    store = PgStore(DATABASE_URL, table)
     reranker = CrossEncoderReranker()
     try:
-        embedder = _store_embedder(store, table, args.embedding_model)
-        response = run_query(
-            args.question,
-            store,
-            embedder,
-            reranker,
-            QueryOptions(args.k, args.min_score),
-        )
+        store, embedder = _open_store(args)
+        options = QueryOptions(args.k, args.min_score)
+        response = run_query(args.question, store, embedder, reranker, options)
     except (StoreMismatchError, StoreUnavailableError) as err:
         # The message already names the fix, such as "run: python ingest.py"
         # or "docker compose up -d --wait", so a traceback adds nothing.
         print(err, file=sys.stderr)
         return 1
+    except NotADirectoryError as err:
+        parser.error(str(err))
+    if args.json:
+        print(response_json(response))
+        return 0
     threshold = reranker.spec.min_score if args.min_score is None else args.min_score
     for line in text_lines(response, threshold):
         print(line)
     return 0
+
+
+def _check_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Refuse arguments that would be ignored or cannot be answered.
+
+    Args:
+        parser: Reports a refusal as a usage error, exit 2.
+        args: The parsed arguments.
+    """
+    if not args.question.strip():
+        parser.error("the question is empty")
+    if args.k < 1:
+        parser.error(f"-k must be 1 or more, got {args.k}")
+    # Each store has its own source of chunks, so a flag of the other store
+    # would be ignored silently.
+    if args.store == "memory" and args.table is not None:
+        parser.error("--table names a Postgres store, --store memory reads --docs")
+    if args.store == "postgres" and args.docs is not None:
+        parser.error("--docs is read with --store memory; ingest.py fills Postgres")
+
+
+def _open_store(args: argparse.Namespace) -> tuple[Store, Embedder]:
+    """Open the store the arguments name, with the embedder of its chunks.
+
+    Args:
+        args: The parsed arguments.
+
+    Returns:
+        The Postgres store and its recorded model, or a store of --docs
+        ingested in this process.
+
+    Raises:
+        StoreMismatchError: If the Postgres store is empty or holds another
+            model than --embedding-model.
+        StoreUnavailableError: If Postgres cannot be reached.
+        NotADirectoryError: If --docs is not a folder.
+    """
+    if args.store == "memory":
+        return _memory_store(args.docs or DEFAULT_DOCS, args.embedding_model)
+    table = args.table or DEFAULT_TABLE
+    store = PgStore(DATABASE_URL, table)
+    return store, _store_embedder(store, table, args.embedding_model)
+
+
+def _memory_store(docs: Path, named: str | None) -> tuple[Store, Embedder]:
+    """Convert, chunk and embed a docs folder into a store in this process.
+
+    The same steps as `ingest.py`, so the store holds the chunks a Postgres
+    store of the same folder holds, and answers alike.
+    A file that fails to convert or chunk is left out with a warning, as
+    `ingest.py` leaves it out.
+
+    Args:
+        docs: The docs root, such as docs/.
+        named: The --embedding-model given, None for bge-small.
+
+    Returns:
+        The store and the embedder its chunks were embedded with.
+
+    Raises:
+        NotADirectoryError: If docs is not a folder.
+    """
+    embedder = get_embedder(named or DEFAULT_EMBEDDING_MODEL)
+    loaded = load_documents(docs, CONVERTERS[DEFAULT_CONVERTER])
+    corpus = chunk_documents(loaded.documents, embedder)
+    for source in sorted(loaded.failed_sources | corpus.failed_sources):
+        logger.warning("left out %s, it failed to convert or chunk", source)
+    store = MemoryStore(
+        embed_chunks(corpus.records.chunks, embedder),
+        corpus.records.parents,
+        StoreModel(embedder.identity, embedder.dimension),
+    )
+    return store, embedder
 
 
 def _store_embedder(store: PgStore, table: str, named: str | None) -> Embedder:
@@ -132,7 +217,20 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--embedding-model",
         choices=sorted(MODELS),
-        help="check that the store was built with this model",
+        help="check that the Postgres store was built with this model, "
+        "or embed --docs with it for --store memory",
+    )
+    parser.add_argument(
+        "--json", action="store_true", help="print the whole response as JSON"
+    )
+    parser.add_argument(
+        "--store",
+        choices=["postgres", "memory"],
+        default="postgres",
+        help="the Postgres store filled by ingest.py, or --docs ingested now",
+    )
+    parser.add_argument(
+        "--docs", type=Path, help="the docs folder for --store memory, docs/ by default"
     )
     return parser
 

@@ -1,10 +1,15 @@
-"""Tests for the query command line on the Postgres store, with fake models."""
+"""Tests for the query command line on both stores, with fake models."""
+
+import json
+from pathlib import Path
 
 import pytest
 from fakes import FakeEmbedder, FakeReranker
 from store_records import table
+from test_ingest import COLORS, WARRANTY, write_docs
 from test_search_run_query import CHUNKS, VENT_CASEMENT_ID
 
+import ingest
 import query
 from catalog_rag.embedded import embed_chunks
 from catalog_rag.embeddings import Embedder
@@ -134,6 +139,77 @@ def test_unreachable_postgres_is_one_line_and_exits_1(
 
 @pytest.mark.parametrize("argv", [["  "], ["vent casement", "-k", "0"]])
 def test_an_empty_question_or_k_below_1_is_a_usage_error(argv: list[str]) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        query.main(argv)
+    assert exit_info.value.code == 2
+
+
+@pytest.mark.integration
+def test_json_prints_the_whole_response(
+    filled: str, identities: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = query.main(["vent casement max width", "--table", filled, "--json"])
+    data = json.loads(capsys.readouterr().out)
+
+    assert code == 0
+    assert (data["answered"], data["reason"]) == (True, "score")
+    assert data["results"][0]["id"] == VENT_CASEMENT_ID
+    assert data["results"][0]["expansions"][0]["text"] == table().text
+
+
+@pytest.mark.integration
+def test_json_of_a_refused_question_has_no_results(
+    filled: str, identities: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = ["vent casement", "--table", filled, "--json", "--min-score", "100"]
+
+    assert query.main(argv) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert (data["answered"], data["results"]) == (False, [])
+
+
+@pytest.mark.integration
+def test_the_memory_store_answers_like_postgres_on_the_same_docs(
+    pg_tables: StoreTables,
+    identities: list[str],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    docs = write_docs(tmp_path, {"dealer-a/spec.md": COLORS, "warranty.md": WARRANTY})
+    monkeypatch.setattr(ingest, "get_embedder", EMBEDDERS.__getitem__)
+    assert ingest.main(["--docs", str(docs), "--table", pg_tables.chunks]) == 0
+    capsys.readouterr()
+
+    query.main(["vent awning width", "--table", pg_tables.chunks, "--json"])
+    postgres = json.loads(capsys.readouterr().out)
+    query.main(
+        ["vent awning width", "--store", "memory", "--docs", str(docs), "--json"]
+    )
+    memory = json.loads(capsys.readouterr().out)
+
+    assert postgres["answered"] is True
+    assert [r["id"] for r in memory["results"]] == [
+        r["id"] for r in postgres["results"]
+    ]
+    for in_memory, in_postgres in zip(
+        memory["results"], postgres["results"], strict=True
+    ):
+        assert in_memory["vector_score"] == pytest.approx(
+            in_postgres["vector_score"], abs=1e-5
+        )
+        assert in_memory["rerank_score"] == in_postgres["rerank_score"]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["vent", "--store", "memory", "--table", "chunks_e5_small"],
+        ["vent", "--docs", "docs"],
+        ["vent", "--store", "memory", "--docs", "missing-folder"],
+    ],
+)
+def test_flags_of_the_other_store_are_usage_errors(argv: list[str]) -> None:
     with pytest.raises(SystemExit) as exit_info:
         query.main(argv)
     assert exit_info.value.code == 2

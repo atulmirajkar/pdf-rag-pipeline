@@ -1,8 +1,9 @@
 """Tests for printing a query response as text."""
 
+import json
 from dataclasses import replace
 
-from catalog_rag.output import TABLE_LINES, text_lines
+from catalog_rag.output import TABLE_LINES, response_json, text_lines
 from catalog_rag.search import Expansion, QueryResponse, Result
 
 IMPERVIA = "impervia-spec-sheet-pros.pdf"
@@ -101,3 +102,44 @@ def test_a_refused_question_says_so_with_its_best_score_and_threshold() -> None:
     assert text_lines(refused, 3.5) == [
         "No relevant results (best match scored -0.65, threshold 3.5)."
     ]
+
+
+def from_json(text: str) -> QueryResponse:
+    """Rebuild a response from its JSON, as a consumer of --json would."""
+    data = json.loads(text)
+    results = tuple(
+        Result(
+            **{
+                **result,
+                "expansions": tuple(Expansion(**e) for e in result["expansions"]),
+            }
+        )
+        for result in data["results"]
+    )
+    return QueryResponse(**{**data, "results": results})
+
+
+def test_json_reads_back_into_the_same_response() -> None:
+    response = answered(replace(CLAIM, expansions=(FOOTNOTE_2, table(56))))
+
+    assert from_json(response_json(response)) == response
+
+
+def test_json_keeps_a_long_table_whole() -> None:
+    response = answered(replace(CLAIM, expansions=(table(56),)))
+
+    data = json.loads(response_json(response))
+
+    assert len(data["results"][0]["expansions"][0]["text"].splitlines()) == 60
+
+
+def test_a_refused_question_is_json_with_no_results() -> None:
+    refused = QueryResponse("price?", False, "below threshold", -0.6512, ())
+
+    assert json.loads(response_json(refused)) == {
+        "question": "price?",
+        "answered": False,
+        "reason": "below threshold",
+        "best_score": -0.6512,
+        "results": [],
+    }

@@ -1,10 +1,12 @@
-"""Print a query response as text for a salesperson at a terminal.
+"""Print a query response as text for a salesperson, or as JSON for programs.
 
 `--json` carries the same response whole; the text form is for reading, so
 a long table is cut.
 """
 
+import json
 from collections.abc import Iterable
+from dataclasses import asdict
 
 from catalog_rag.search import Expansion, QueryResponse, Result
 
@@ -77,3 +79,31 @@ def _expansion_lines(expansion: Expansion) -> list[str]:
 
 def _indented(lines: Iterable[str], indent: str) -> list[str]:
     return [f"{indent}{line}" if line else "" for line in lines]
+
+
+def response_json(response: QueryResponse) -> str:
+    """Serialize a response whole, for `query.py --json` and its consumers.
+
+    Every field of the response is kept, tables uncut, so a program, such as
+    a phase 2 answer step, reads the same results and citations the text
+    shows; non-ASCII stays as is, such as the registered-trademark signs in
+    Impervia's footnote 3.
+
+    Args:
+        response: From `run_query`.
+
+    Returns:
+        The response as indented JSON, tuples written as lists.
+
+    Example:
+        >>> from catalog_rag.search import QueryResponse
+        >>> print(response_json(QueryResponse("price?", False, "below threshold", -0.65, ())))
+        {
+          "question": "price?",
+          "answered": false,
+          "reason": "below threshold",
+          "best_score": -0.65,
+          "results": []
+        }
+    """  # noqa: E501
+    return json.dumps(asdict(response), indent=2, ensure_ascii=False)
