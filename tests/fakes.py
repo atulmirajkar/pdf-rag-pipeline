@@ -3,9 +3,11 @@
 import hashlib
 import math
 import random
+import re
 from collections.abc import Sequence
 
 from catalog_rag.embeddings import InputTooLongError
+from catalog_rag.rerank import DEFAULT_RERANKER, RerankerSpec
 
 
 class FakeEmbedder:
@@ -64,3 +66,44 @@ class FakeEmbedder:
         values = [rng.gauss(0.0, 1.0) for _ in range(self._dimension)]
         norm = math.hypot(*values)
         return [value / norm for value in values]
+
+
+class FakeReranker:
+    """A reranker that scores a passage by the question words it contains.
+
+    The share of the question's distinct words found in the passage, from 0
+    to 1, is mapped to -5 to 5, about the range of the real reranker's logits,
+    so a test can build a winner and a loser around the 2.5 threshold.
+    Tokens are whitespace-separated words, as in `FakeEmbedder`.
+    """
+
+    def __init__(self, window: int = 512) -> None:
+        """Set the most tokens a question and passage pair may have."""
+        self._window = window
+
+    @property
+    def spec(self) -> RerankerSpec:
+        """A spec named "fake", with the default reranker's threshold."""
+        return RerankerSpec("fake", "fake", "0" * 40, DEFAULT_RERANKER.min_score)
+
+    @property
+    def max_pair_tokens(self) -> int:
+        """The window given at construction."""
+        return self._window
+
+    def count_pair_tokens(self, question: str, passage: str) -> int:
+        """Count the whitespace-separated words of both texts."""
+        return len(question.split()) + len(passage.split())
+
+    def score(self, question: str, passages: Sequence[str]) -> list[float]:
+        """Score each passage by the share of question words it contains."""
+        wanted = _words(question)
+        return [
+            10 * len(wanted & _words(passage)) / max(len(wanted), 1) - 5
+            for passage in passages
+        ]
+
+
+def _words(text: str) -> set[str]:
+    # "Double-Hung:" holds the words "double" and "hung".
+    return set(re.findall(r"[a-z0-9]+", text.lower()))
