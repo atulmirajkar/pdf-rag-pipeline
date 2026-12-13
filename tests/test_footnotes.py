@@ -297,6 +297,23 @@ def test_linking_preserves_unmarked_lines_and_indexes_only_kept_footnotes() -> N
     assert [footnote.number for footnote in pages[3].footnotes] == [2]
 
 
+def test_two_footnotes_on_one_line_leave_one_blank_line() -> None:
+    pages = link_footnotes(
+        {
+            1: "Claim<sup>2</sup> and frame<sup>1</sup>.\n",
+            3: "Specifications\n"
+            "<sup>1</sup> Frame details. <sup>2</sup> Impact testing.\n\n"
+            "  Read instructions.  \n",
+        }
+    )
+
+    assert pages[1].body == (
+        'Claim<sup data-fn="3:1">2</sup> and frame<sup data-fn="3:0">1</sup>.\n'
+    )
+    assert pages[3].body == "Specifications\n\n\n  Read instructions.  \n"
+    assert [(f.number, f.line) for f in pages[3].footnotes] == [(1, 1), (2, 1)]
+
+
 def test_plain_footnote_is_kept_only_when_linked() -> None:
     # A drawing label has the plain footnote shape, modeled on the installation
     # manuals; the marker links the nearer real footnote, so the label stays

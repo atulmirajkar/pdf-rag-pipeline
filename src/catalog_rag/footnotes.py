@@ -281,27 +281,12 @@ def link_footnotes(markdown_by_page: Mapping[int, str]) -> dict[int, PageWithFoo
         for page, footnotes in kept_footnotes.items()
         for index, footnote in enumerate(footnotes)
     }
-    # Step 5: write each page's body: kept footnote lines blank, so body lines
-    # stay page lines, and markers rewritten into link tokens.
-    # For Impervia: p1 line 8 becomes
-    # `- 73x more impact resistant<sup data-fn="3:1">2</sup>`, and the 19
-    # footnote lines of p3 become empty lines.
+    # Step 5: render the page bodies using the retained footnotes and indexes.
     pages: dict[int, PageWithFootnotes] = {}
     for page, page_lines in lines.items():
-        kept_footnote_lines: set[int] = {
-            footnote.line for footnote in kept_footnotes[page]
-        }
-        body: list[str] = []
-        for line_number, line in enumerate(page_lines):
-            if line_number in kept_footnote_lines:
-                body.append("")
-            elif (line_targets := targets.get((page, line_number))) is not None:
-                body.append(_link_line(line, line_targets, indexes))
-            else:
-                body.append(line)
-        pages[page] = PageWithFootnotes(
-            footnotes=kept_footnotes[page], body="\n".join(body)
-        )
+        footnotes_on_page = kept_footnotes[page]
+        body = _render_page_body(page, page_lines, footnotes_on_page, targets, indexes)
+        pages[page] = PageWithFootnotes(footnotes=footnotes_on_page, body=body)
     return pages
 
 
@@ -345,6 +330,44 @@ def _find_targets(
                     for number in numbers
                 }
     return targets
+
+
+def _render_page_body(
+    page: int,
+    lines: Sequence[str],
+    kept_footnotes: Sequence[Footnote],
+    targets: Mapping[_LinePosition, _LineTargets],
+    indexes: Mapping[_Placed, int],
+) -> str:
+    r"""Render a page body without changing its line positions.
+
+    Args:
+        page: Source page number for looking up its marker lines.
+        lines: Original lines with blank lines included.
+        kept_footnotes: Footnotes emitted separately from this page.
+        targets: Marker targets grouped by source page and line.
+        indexes: The zero-based positions of the retained footnotes.
+
+    Returns:
+        The page body with retained footnote lines blanked, linked markers
+        rewritten and all other lines copied as they were.
+
+    Example:
+        >>> note = Footnote(2, "Impact testing.", line=1, plain=False)
+        >>> lines = ["Product details", "<sup>2</sup> Impact testing.", ""]
+        >>> _render_page_body(3, lines, (note,), {}, {}).split("\n")
+        ['Product details', '', '']
+    """
+    kept_footnote_lines = {footnote.line for footnote in kept_footnotes}
+    body: list[str] = []
+    for line_number, line in enumerate(lines):
+        if line_number in kept_footnote_lines:
+            body.append("")
+        elif (line_targets := targets.get((page, line_number))) is not None:
+            body.append(_link_line(line, line_targets, indexes))
+        else:
+            body.append(line)
+    return "\n".join(body)
 
 
 def _link_line(
