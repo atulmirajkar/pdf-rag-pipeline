@@ -11,7 +11,7 @@ heading, that every row points to and that is fetched when several rows match.
 """
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
 from markdown_it import MarkdownIt
@@ -229,34 +229,19 @@ def _split_row(
     if not pairs:
         raise ValueError(f"row {whole!r:.80} is over {max_tokens} tokens")
 
-    # Step 2: walk the pairs in column order, collecting the pairs of the
-    # current column group in `group`, and the finished groups, written with
-    # their label, in `pieces`. For Vent Awning, limit 9:
-    #   "Width: 20 in"  group ["Width: 20 in"], 6 tokens with the label
-    #   "Height: 17 in" would make the group 10 tokens, so the group becomes
-    #                   piece "Vent Awning | Width: 20 in" and a new group
-    #                   ["Height: 17 in"] starts
-    pieces: list[str] = []
-    group: list[str] = []
-    for pair in pairs:
-        # A pair that does not fit even alone with the label cannot be placed
-        # without cutting inside its cell.
-        alone: str = _join(label, [pair])
-        if counter.count_tokens(alone) > max_tokens:
-            raise ValueError(
-                f"row {label!r}: {pair!r:.80} alone is over {max_tokens} tokens"
-            )
-        # The pair would overflow the group, so the group becomes a piece.
-        grown: str = _join(label, [*group, pair])
-        if group and counter.count_tokens(grown) > max_tokens:
-            pieces.append(_join(label, group))
-            group = []
-        group.append(pair)
+    def render(group: Sequence[str]) -> str:
+        return _join(label, group)
 
-    # Step 3: the last group is a piece too, for Vent Awning
-    # "Vent Awning | Height: 17 in".
-    pieces.append(_join(label, group))
-    return pieces
+    def checked_pairs() -> Iterator[str]:
+        for pair in pairs:
+            if counter.count_tokens(render([pair])) > max_tokens:
+                raise ValueError(
+                    f"row {label!r}: {pair!r:.80} alone is over {max_tokens} tokens"
+                )
+            yield pair
+
+    # Count every piece with its row label and let it fill to the maximum.
+    return group_units(checked_pairs(), counter, max_tokens, render)
 
 
 @dataclass(frozen=True, slots=True)

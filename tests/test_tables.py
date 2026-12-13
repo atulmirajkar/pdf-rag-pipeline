@@ -326,6 +326,20 @@ def test_oversize_row_splits_into_column_groups_that_repeat_the_label() -> None:
     ]
 
 
+def test_split_row_keeps_column_pairs_that_exactly_fill_the_maximum() -> None:
+    block = (
+        "| Style | Width | Height | Depth |\n"
+        "|---|---|---|---|\n"
+        "| Vent Awning | 20 in | 17 in | 8 in |"
+    )
+    records = table_records(block, None, impervia_place(), counter_with_max_tokens(10))
+    assert records is not None
+    assert [row.text for row in records.rows] == [
+        "Vent Awning | Width: 20 in | Height: 17 in",
+        "Vent Awning | Depth: 8 in",
+    ]
+
+
 def test_row_that_fits_stays_one_chunk() -> None:
     records = table_records(
         SMALL_TABLE, None, impervia_place(), counter_with_max_tokens(10)
