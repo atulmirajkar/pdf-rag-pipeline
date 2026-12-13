@@ -11,6 +11,7 @@ import heapq
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -349,8 +350,12 @@ class MemoryStore:
             ValueError: If two chunks or two parents share an id.
         """
         self._model = model
+        # Copy nested metadata on the way in and out. Otherwise editing a
+        # result's footnote_ids can unlink the Impervia claim from its test method.
         self._rows = [
-            StoredRecord(chunk.id, chunk.text, stored_metadata(chunk, model.identity))
+            StoredRecord(
+                chunk.id, chunk.text, deepcopy(stored_metadata(chunk, model.identity))
+            )
             for chunk in chunks
         ]
         self._vectors = _vector_matrix(chunks, model.dimension)
@@ -424,7 +429,7 @@ class MemoryStore:
             SearchResult(
                 self._rows[i].id,
                 self._rows[i].text,
-                dict(self._rows[i].metadata),
+                deepcopy(self._rows[i].metadata),
                 float(scores[i]),
             )
             for i in nearest
@@ -565,7 +570,7 @@ def _detached(record: StoredRecord) -> StoredRecord:
     Returns:
         An equal record with its own metadata dict.
     """
-    return StoredRecord(record.id, record.text, dict(record.metadata))
+    return StoredRecord(record.id, record.text, deepcopy(record.metadata))
 
 
 def _holds_any(text: str, strings: Sequence[str]) -> bool:

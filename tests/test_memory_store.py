@@ -311,6 +311,28 @@ def test_records_returned_do_not_share_metadata_with_the_store() -> None:
     )
 
 
+@pytest.mark.parametrize("origin", ["input", "search", "get"])
+def test_editing_footnote_links_leaves_the_stored_links_intact(origin: str) -> None:
+    method_id = "impervia-spec-sheet-pros.pdf::p3::footnote::1"
+    claim = Row(
+        "impervia-spec-sheet-pros.pdf::p1::body::1",
+        "73x more impact resistant",
+        QUESTION,
+        {"footnote_ids": [method_id]},
+    )
+    store = MemoryStore([claim], [], BGE_SMALL)
+
+    if origin == "input":
+        metadata = claim.metadata
+    elif origin == "search":
+        metadata = store.search(QUESTION, k=1)[0].metadata
+    else:
+        metadata = store.get([claim.id])[0].metadata
+    metadata["footnote_ids"].remove(method_id)
+
+    assert store.get([claim.id])[0].metadata["footnote_ids"] == [method_id]
+
+
 @pytest.mark.parametrize("kind", ["chunk", "parent"])
 def test_a_repeated_id_is_rejected(kind: str) -> None:
     # Ids are the primary key; two records with one id is a chunking bug that
