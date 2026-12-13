@@ -416,11 +416,12 @@ def test_rejected_table_is_written_as_lines(block: str, lines: list[str]) -> Non
     assert table_lines(block, BGE_SMALL) == lines
 
 
-def test_rejected_table_line_over_max_is_cut_at_spaces() -> None:
-    # The 250 Series fixed manual p7 holds a drawing's size call-outs in one
-    # cell of 2116 tokens.
-    sizes = " ".join(f"{width}-0/5-0" for width in range(30))
+@pytest.mark.parametrize(("length", "pieces"), [(20, [20]), (21, [15, 6])])
+def test_rejected_table_line_splits_at_spaces_only_over_max(
+    length: int, pieces: list[int]
+) -> None:
+    sizes = " ".join(f"{width}-0/5-0" for width in range(length))
     block = f"| {sizes} |\n|---|"
     lines = table_lines(block, counter_with_max_tokens(20))
-    assert all(len(line.split()) <= 15 for line in lines)
+    assert [len(line.split()) for line in lines] == pieces
     assert " ".join(lines) == sizes

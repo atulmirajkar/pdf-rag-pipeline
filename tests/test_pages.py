@@ -172,6 +172,19 @@ def test_footnote_chunk_index_is_its_position_on_the_page() -> None:
     assert footnote.metadata["footnote_ids"] == []
 
 
+def test_oversized_word_in_a_rejected_table_reports_its_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def count(text: str) -> int:
+        return 21 if "LongProductCode" in text else SMALL.count_tokens(text)
+
+    counter = FakeEmbedder(window=120)
+    monkeypatch.setattr(counter, "count_tokens", count)
+    message = r"^dealer-a/spec\.pdf p1: unit 'LongProductCode' is over 20 tokens$"
+    with pytest.raises(ValueError, match=message):
+        short_page("| LongProductCode |\n|---|", counter)
+
+
 def test_rejected_table_lines_become_body_text_of_their_section() -> None:
     # The Encompass spec sheet p2 writes color names as a header-only table.
     records = short_page("## Colors\n\n| WHITE | ALMOND 3 | FOSSIL |\n|---|---|---|")

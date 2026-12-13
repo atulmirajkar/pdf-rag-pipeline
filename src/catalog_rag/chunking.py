@@ -1,7 +1,7 @@
 """Turning cleaned markdown pages into chunks."""
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any, Literal
@@ -251,16 +251,39 @@ def _split_units(
     if _count(units, counter) <= max_tokens:
         return [_UNIT_SEPARATOR.join(units)]
 
-    # Step 2: units join the current piece until the next one would take it
-    # over the target, then the piece is done and the next starts.
+    def checked_units() -> Iterator[str]:
+        for unit in units:
+            if counter.count_tokens(unit) > max_tokens:
+                raise ValueError(f"unit {unit!r:.80} is over {max_tokens} tokens")
+            yield unit
+
+    return group_units(checked_units(), counter, target_tokens, _UNIT_SEPARATOR.join)
+
+
+def group_units(
+    units: Iterable[str],
+    counter: TokenCounter,
+    target_tokens: int,
+    render: Callable[[Sequence[str]], str],
+) -> list[str]:
+    """Group consecutive units by counting their rendered text.
+
+    Args:
+        units: Items to group without cutting or reordering them.
+        counter: Tokenizer for each rendered candidate.
+        target_tokens: A new group begins if the next unit would exceed this.
+        render: Renders a group, for example with blank lines between paragraphs.
+
+    Returns:
+        Rendered groups in order, keeping indivisible units whole.
+    """
     pieces: list[str] = []
     group: list[str] = []
     for unit in units:
-        if counter.count_tokens(unit) > max_tokens:
-            raise ValueError(f"unit {unit!r:.80} is over {max_tokens} tokens")
-        if group and _count([*group, unit], counter) > target_tokens:
-            pieces.append(_UNIT_SEPARATOR.join(group))
+        if group and counter.count_tokens(render([*group, unit])) > target_tokens:
+            pieces.append(render(group))
             group = []
         group.append(unit)
-    pieces.append(_UNIT_SEPARATOR.join(group))
+    if group:
+        pieces.append(render(group))
     return pieces

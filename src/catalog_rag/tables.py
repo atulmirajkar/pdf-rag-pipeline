@@ -16,7 +16,7 @@ from dataclasses import dataclass
 
 from markdown_it import MarkdownIt
 
-from catalog_rag.chunking import chunk_id
+from catalog_rag.chunking import chunk_id, group_units
 from catalog_rag.footnotes import FootnoteLink, read_footnote_links
 from catalog_rag.tokens import TokenCounter, chunk_limits
 
@@ -508,13 +508,4 @@ def _split_words(
     """
     if counter.count_tokens(text) <= max_tokens:
         return [text]
-    pieces: list[str] = []
-    group: list[str] = []
-    for word in text.split():
-        # The word would take the piece over the target, so the piece is done.
-        if group and counter.count_tokens(" ".join([*group, word])) > target_tokens:
-            pieces.append(" ".join(group))
-            group = []
-        group.append(word)
-    pieces.append(" ".join(group))
-    return pieces
+    return group_units(text.split(), counter, target_tokens, " ".join)
