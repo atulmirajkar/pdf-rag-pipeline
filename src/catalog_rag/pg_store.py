@@ -2,7 +2,8 @@
 
 import os
 import re
-from collections.abc import Sequence, Set
+from collections.abc import Generator, Sequence, Set
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 import numpy as np
@@ -17,6 +18,7 @@ from catalog_rag.store import (
     DEFAULT_TABLE,
     SearchResult,
     StoredChunk,
+    StoredRecord,
     StoreMismatchError,
     StoreModel,
     StoreTables,
@@ -81,8 +83,11 @@ class SyncReport:
 class PgStore:
     """A store in Postgres: a chunk table and its parent table.
 
-    Each call opens its own connection: a CLI run makes one sync or one
-    query, so there is no connection to keep open between calls.
+    Each call opens its own connection, except inside `read()`, where all
+    reads of one query share one connection and one snapshot.
+    A CLI run makes one sync or one query, so there is no connection to keep
+    open between calls.
+    One instance serves one thread, since `read()` holds its snapshot on it.
     """
 
     def __init__(
@@ -105,6 +110,8 @@ class PgStore:
         self._url = url
         self._tables = store_tables(table)
         self._lock_timeout_seconds = lock_timeout_seconds
+        # The open snapshot while a query runs inside read(), else None.
+        self._snapshot: _Snapshot | None = None
 
     def sync(
         self,
@@ -214,6 +221,42 @@ class PgStore:
             model=model,
         )
 
+    @contextmanager
+    def read(self) -> Generator[None, None, None]:
+        """Give the reads of one query one snapshot of the store.
+
+        A query reads several times: dense search, identifier search, a row's
+        footnotes, its table parent.
+        Ids are position based, so after a re-ingest
+        "impervia-spec-sheet-pros.pdf::p3::footnote::7" can name another
+        footnote; without one snapshot a result could be shown with a
+        footnote from another ingest.
+        The transaction is `READ ONLY`, so a query can never write, and takes
+        no lock, so an ingest commits while queries run.
+        A nested read() joins the open one.
+
+        Yields:
+            Nothing; the store's methods use the snapshot until the block ends.
+
+        Raises:
+            StoreMismatchError: If the store is missing or empty.
+            StoreUnavailableError: If Postgres cannot be reached.
+        """
+        if self._snapshot is not None:
+            yield
+            return
+        with connect(self._url) as conn:
+            # Both settings apply to the transaction the first statement opens,
+            # and REPEATABLE READ fixes the snapshot at that statement.
+            conn.read_only = True
+            conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+            model = self._checked_model(conn)
+            self._snapshot = _Snapshot(conn, model)
+            try:
+                yield
+            finally:
+                self._snapshot = None
+
     def embedding_model(self) -> str | None:
         """Return the model the stored chunks were embedded with.
 
@@ -223,6 +266,8 @@ class PgStore:
         Raises:
             StoreUnavailableError: If Postgres cannot be reached.
         """
+        if self._snapshot is not None:
+            return self._snapshot.model.identity
         with connect(self._url) as conn:
             return read_state(conn, self._tables).identity
 
@@ -255,18 +300,14 @@ class PgStore:
             StoreUnavailableError: If Postgres cannot be reached.
         """
         check_search(k, contains)
-        with connect(self._url) as conn:
-            # Step 1: the store's model, so a 768-value e5-base question meets
-            # a clear message instead of Postgres's "different vector
-            # dimensions 384 and 768".
-            model = check_read(self._tables.chunks, read_state(conn, self._tables))
+        with self._reading() as (conn, model):
+            # A 768-value e5-base question meets a clear message instead of
+            # Postgres's "different vector dimensions 384 and 768".
             check_question(vector, model)
             # Rows holding any of no strings are none.
             if contains is not None and not contains:
                 return []
-            # Step 2: the exact scan, ties ordered by id as in MemoryStore.
-            # The vector type exists, since the table holds a vector column.
-            register_vector(conn)
+            # The exact scan, ties ordered by id as in MemoryStore.
             fetched = conn.execute(
                 _search_query(self._tables.chunks, contains),
                 {
@@ -279,6 +320,98 @@ class PgStore:
             SearchResult(str(row[0]), str(row[1]), dict(row[2]), float(row[3]))
             for row in fetched
         ]
+
+    def get(self, ids: Sequence[str]) -> list[StoredRecord]:
+        """Return the chunks with these ids, such as a row's footnotes.
+
+        Args:
+            ids: Chunk ids, such as a row's `footnote_ids`.
+
+        Returns:
+            The chunks in the order of ids, each once, unknown ids skipped.
+
+        Raises:
+            StoreMismatchError: If the store is missing or empty.
+            StoreUnavailableError: If Postgres cannot be reached.
+        """
+        if not ids:
+            return []
+        with self._reading() as (conn, _model):
+            fetched = conn.execute(
+                sql.SQL("SELECT id, text, metadata FROM {} WHERE id = ANY(%s)").format(
+                    sql.Identifier(self._tables.chunks)
+                ),
+                (list(ids),),
+            ).fetchall()
+        by_id = {
+            str(row[0]): StoredRecord(str(row[0]), str(row[1]), dict(row[2]))
+            for row in fetched
+        }
+        # dict.fromkeys drops repeated ids and keeps the first position.
+        return [by_id[chunk_id] for chunk_id in dict.fromkeys(ids) if chunk_id in by_id]
+
+    def get_parent(self, parent_id: str) -> StoredRecord | None:
+        """Return a table parent, such as the whole table of a matched row.
+
+        Args:
+            parent_id: A row's `parent_id`, such as
+                "impervia-spec-sheet-pros.pdf::p2::table::0".
+
+        Returns:
+            The parent with its `source` and `page`, None for an unknown id.
+
+        Raises:
+            StoreMismatchError: If the store is missing or empty.
+            StoreUnavailableError: If Postgres cannot be reached.
+        """
+        with self._reading() as (conn, _model):
+            row = conn.execute(
+                sql.SQL("SELECT id, text, metadata FROM {} WHERE id = %s").format(
+                    sql.Identifier(self._tables.parents)
+                ),
+                (parent_id,),
+            ).fetchone()
+        return (
+            None
+            if row is None
+            else StoredRecord(str(row[0]), str(row[1]), dict(row[2]))
+        )
+
+    @contextmanager
+    def _reading(
+        self,
+    ) -> Generator[tuple[psycopg.Connection[TupleRow], StoreModel], None, None]:
+        """Give one read the query's snapshot, or its own connection outside one.
+
+        Yields:
+            A connection that can read vectors, and the store's model.
+
+        Raises:
+            StoreMismatchError: If the store is missing or empty.
+            StoreUnavailableError: If Postgres cannot be reached.
+        """
+        if self._snapshot is not None:
+            yield self._snapshot.conn, self._snapshot.model
+            return
+        with connect(self._url) as conn:
+            yield conn, self._checked_model(conn)
+
+    def _checked_model(self, conn: psycopg.Connection[TupleRow]) -> StoreModel:
+        """Check the store has chunks and prepare the connection to read them.
+
+        Args:
+            conn: A new connection.
+
+        Returns:
+            The store's model.
+
+        Raises:
+            StoreMismatchError: If the store is missing or empty.
+        """
+        model = check_read(self._tables.chunks, read_state(conn, self._tables))
+        # The vector type exists now, since the table holds a vector column.
+        register_vector(conn)
+        return model
 
     def _lock(self, conn: psycopg.Connection[TupleRow]) -> None:
         """Take the store's write lock until commit, waiting a bounded time.
@@ -396,6 +529,19 @@ def _create_tables(
             "text text NOT NULL, metadata jsonb NOT NULL DEFAULT '{{}}')"
         ).format(sql.Identifier(tables.parents))
     )
+
+
+@dataclass(frozen=True, slots=True)
+class _Snapshot:
+    """The connection and model of a query running inside `PgStore.read()`.
+
+    Attributes:
+        conn: The connection whose transaction holds the snapshot.
+        model: The store's model, checked once when the query began.
+    """
+
+    conn: psycopg.Connection[TupleRow]
+    model: StoreModel
 
 
 @dataclass(frozen=True, slots=True)
