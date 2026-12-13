@@ -36,7 +36,7 @@ convention = "google"
 [tool.mypy]
 strict = true
 python_version = "3.12"
-files = ["src", "tests", "scripts", "screen.py", "ingest.py"]
+files = ["src", "tests", "scripts", "screen.py", "ingest.py", "query.py"]
 # pymupdf ships partial type hints, pymupdf.open has none.
 untyped_calls_exclude = ["pymupdf"]
 
