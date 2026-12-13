@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from catalog_rag.store import StoreModel
+from catalog_rag.tables import TableParent
 
 # Real model identities, with the 3-value test vectors as their dimension.
 BGE_SMALL = StoreModel("bge-small@5c38ec7c405ec4b44b94cc5a9bb96e735b38267a", 3)
@@ -50,15 +51,5 @@ PARENT_ID = "impervia-spec-sheet-pros.pdf::p2::table::0"
 PARENT_TEXT = "## Product Specifications\n\n| Style | Min. Width | ..."
 
 
-@dataclass(frozen=True, slots=True)
-class Table:
-    """A table parent as chunking hands it over, frozen like its records."""
-
-    id: str
-    text: str
-    source: str
-    page: int
-
-
-def table() -> Table:
-    return Table(PARENT_ID, PARENT_TEXT, "impervia-spec-sheet-pros.pdf", 2)
+def table() -> TableParent:
+    return TableParent(PARENT_ID, PARENT_TEXT, "impervia-spec-sheet-pros.pdf", 2)

@@ -25,12 +25,10 @@ from catalog_rag.store import (
     SearchResult,
     Store,
     StoredChunk,
-    StoredParent,
     StoredRecord,
     StoreMismatchError,
     stored_metadata,
 )
-from catalog_rag.tables import TableParent
 
 if TYPE_CHECKING:
     from screen import Chunk
@@ -240,22 +238,6 @@ def test_memory_store_is_a_store() -> None:
     store: Store = MemoryStore(rows(), [table()], BGE_SMALL)
 
     assert store.embedding_model() == BGE_SMALL.identity
-
-
-def test_a_frozen_table_record_is_a_stored_parent() -> None:
-    parent: StoredParent = table()
-
-    assert parent.source == "impervia-spec-sheet-pros.pdf"
-
-
-def test_chunkings_table_parent_is_a_stored_parent() -> None:
-    # mypy checks the assignment, so the store takes chunking's parents as
-    # they are, without a conversion in ingest.
-    parent: StoredParent = TableParent(
-        PARENT_ID, PARENT_TEXT, "impervia-spec-sheet-pros.pdf", 2
-    )
-
-    assert (parent.source, parent.page) == ("impervia-spec-sheet-pros.pdf", 2)
 
 
 def test_get_returns_the_chunks_in_the_requested_order() -> None:

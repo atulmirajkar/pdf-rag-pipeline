@@ -17,6 +17,8 @@ from typing import Any, Protocol
 import numpy as np
 import numpy.typing as npt
 
+from catalog_rag.tables import TableParent
+
 DEFAULT_TABLE = "chunks"
 
 # Lowercase letters, digits and underscores, so a name never needs quoting.
@@ -241,35 +243,6 @@ def stored_metadata(chunk: StoredChunk, identity: str) -> dict[str, Any]:
     return {**chunk.metadata, "embedding_model": identity}
 
 
-class StoredParent(Protocol):
-    """A table's parent record as ingest hands it to a store.
-
-    Chunking's table parent has these fields.
-    `source` lets a file that failed to convert keep its parents: when
-    `dealer-a/spec.pdf` fails, its rows are kept and still point to them.
-    """
-
-    @property
-    def id(self) -> str:
-        """Such as "impervia-spec-sheet-pros.pdf::p2::table::0"."""
-        ...
-
-    @property
-    def text(self) -> str:
-        """The section heading and the whole table as markdown."""
-        ...
-
-    @property
-    def source(self) -> str:
-        """The file's path relative to the docs root, with extension."""
-        ...
-
-    @property
-    def page(self) -> int:
-        """1-based page number."""
-        ...
-
-
 @dataclass(frozen=True, slots=True)
 class StoredRecord:
     """A stored chunk or table parent, fetched by id, with no score.
@@ -289,11 +262,14 @@ class StoredRecord:
     metadata: dict[str, Any]
 
 
-def parent_metadata(parent: StoredParent) -> dict[str, Any]:
+def parent_metadata(parent: TableParent) -> dict[str, Any]:
     """Return the metadata a store keeps for a table parent.
 
+    `source` lets a file that failed to convert keep its parents: when
+    `dealer-a/spec.pdf` fails, its rows are kept and still point to them.
+
     Args:
-        parent: The parent record.
+        parent: The table parent from chunking.
 
     Returns:
         Its `source` and `page`, the keys a chunk's metadata uses for them.
@@ -349,7 +325,7 @@ class MemoryStore:
     def __init__(
         self,
         chunks: Sequence[StoredChunk],
-        parents: Iterable[StoredParent],
+        parents: Iterable[TableParent],
         model: StoreModel,
     ) -> None:
         """Hold the chunks, their vectors and the table parents.

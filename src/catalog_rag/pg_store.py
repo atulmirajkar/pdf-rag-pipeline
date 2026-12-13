@@ -16,7 +16,6 @@ from psycopg.types.json import Jsonb
 from catalog_rag.store import (
     DEFAULT_TABLE,
     StoredChunk,
-    StoredParent,
     StoreMismatchError,
     StoreModel,
     StoreTables,
@@ -26,6 +25,7 @@ from catalog_rag.store import (
     store_tables,
     stored_metadata,
 )
+from catalog_rag.tables import TableParent
 
 DATABASE_URL = os.environ.get(
     "DATABASE_URL", "postgresql://postgres:postgres@localhost:5432/screen"
@@ -99,7 +99,7 @@ class PgStore:
     def sync(
         self,
         chunks: Sequence[StoredChunk],
-        parents: Sequence[StoredParent],
+        parents: Sequence[TableParent],
         model: StoreModel,
     ) -> SyncReport:
         """Write one ingest into the store, in one transaction.
