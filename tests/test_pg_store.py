@@ -7,6 +7,7 @@ import pytest
 from psycopg.types.json import Jsonb
 
 from catalog_rag.pg_store import (
+    PgStore,
     StoreState,
     StoreUnavailableError,
     check_read,
@@ -33,6 +34,12 @@ def closed_port() -> int:
         probe.bind(("127.0.0.1", 0))
         port: int = probe.getsockname()[1]
     return port
+
+
+def test_parent_name_is_reserved_even_before_the_first_sync() -> None:
+    # Creating this store first would let a later sync of chunks erase its vectors.
+    with pytest.raises(ValueError, match="chunks_parents"):
+        PgStore(table="chunks_parents")
 
 
 def test_an_unreachable_database_gives_one_line_naming_the_fix() -> None:

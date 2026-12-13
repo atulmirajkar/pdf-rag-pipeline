@@ -20,6 +20,7 @@ import numpy.typing as npt
 from catalog_rag.tables import TableParent
 
 DEFAULT_TABLE = "chunks"
+_PARENT_SUFFIX = "_parents"
 
 # Lowercase letters, digits and underscores, so a name never needs quoting.
 # 41 characters plus "_parents" stays well under Postgres's 63-byte limit.
@@ -72,7 +73,8 @@ def store_tables(name: str) -> StoreTables:
 
     Raises:
         ValueError: If the name is not 1 to 41 lowercase letters, digits or
-            underscores, starting with a letter or underscore.
+            underscores starting with a letter or underscore, or if it ends
+            in the reserved suffix `_parents`.
 
     Example:
         >>> store_tables("chunks_e5_small")
@@ -83,7 +85,13 @@ def store_tables(name: str) -> StoreTables:
             f"invalid table name {name!r}: use 1 to 41 lowercase letters, "
             "digits or underscores, starting with a letter or underscore"
         )
-    return StoreTables(chunks=name, parents=f"{name}_parents")
+    # Rebuilding chunks_parents would drop the complete tables used by chunks.
+    if name.endswith(_PARENT_SUFFIX):
+        raise ValueError(
+            f"invalid table name {name!r}: {_PARENT_SUFFIX!r} is reserved "
+            "for parent tables"
+        )
+    return StoreTables(chunks=name, parents=f"{name}{_PARENT_SUFFIX}")
 
 
 def mismatch_message(table: str, stored: StoreModel, wanted: StoreModel) -> str:

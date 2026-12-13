@@ -26,6 +26,8 @@ FAKE_768 = StoreModel("fake-768d-510t@0", 768)
     [
         ("chunks", "chunks_parents"),
         ("chunks_e5_small", "chunks_e5_small_parents"),
+        ("parents", "parents_parents"),
+        ("chunks_parents_archive", "chunks_parents_archive_parents"),
         ("_scratch", "_scratch_parents"),
         ("t_0a1b2c3d", "t_0a1b2c3d_parents"),
         ("a" * 41, "a" * 41 + "_parents"),
@@ -55,6 +57,17 @@ def test_default_table_is_the_one_pg_save_creates() -> None:
 def test_store_tables_rejects_unsafe_names(name: str) -> None:
     with pytest.raises(ValueError, match="table name"):
         store_tables(name)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["_parents", "chunks_parents", "chunks_parents_parents", "a" * 33 + "_parents"],
+)
+def test_store_tables_reserves_parent_names(name: str) -> None:
+    with pytest.raises(ValueError, match="reserved") as error:
+        store_tables(name)
+
+    assert name in str(error.value)
 
 
 def test_mismatch_message_names_both_models_and_both_fixes() -> None:

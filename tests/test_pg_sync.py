@@ -350,6 +350,18 @@ def test_a_repeated_id_fails_before_taking_the_lock(
             store.sync(chunks, parents, BGE_SMALL)
 
 
+def test_rebuild_cannot_replace_another_stores_parent_table(pg_database: str) -> None:
+    store = PgStore(pg_database, "chunks")
+    store.sync(rows(), [table()], BGE_SMALL)
+    parent = store.get_parent(PARENT_ID)
+    assert parent is not None
+
+    with pytest.raises(ValueError, match="chunks_parents"):
+        PgStore(pg_database, "chunks_parents").sync(rows(), [], BGE_SMALL, rebuild=True)
+
+    assert store.get_parent(PARENT_ID) == parent
+
+
 def test_rebuild_recreates_the_store_for_another_model(
     pg_url: str, pg_tables: StoreTables
 ) -> None:
