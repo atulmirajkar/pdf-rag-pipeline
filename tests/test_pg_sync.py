@@ -7,6 +7,7 @@ import pytest
 from psycopg import sql
 from store_records import (
     BGE_SMALL,
+    DOUBLE_HUNG_ID,
     FOOTNOTE_8_ID,
     PARENT_ID,
     PARENT_TEXT,
@@ -26,6 +27,7 @@ from catalog_rag.pg_store import (
     read_state,
 )
 from catalog_rag.store import StoreTables
+from catalog_rag.tables import TableParent
 
 pytestmark = pytest.mark.integration
 
@@ -130,7 +132,13 @@ def test_the_report_counts_what_was_written(
 ) -> None:
     report = PgStore(pg_url, pg_tables.chunks).sync(rows(), [table()], BGE_SMALL)
 
-    assert report == SyncReport(chunks_written=3, parents_written=1, model=BGE_SMALL)
+    assert report == SyncReport(
+        chunks_written=3,
+        parents_written=1,
+        chunks_deleted=0,
+        parents_deleted=0,
+        model=BGE_SMALL,
+    )
 
 
 def test_a_sync_waits_for_another_ingest_of_the_same_store(
@@ -165,3 +173,104 @@ def test_an_empty_ingest_creates_an_empty_store(
     assert report.chunks_written == 0
     with connect(pg_url) as conn:
         assert read_state(conn, pg_tables) == StoreState(3, None)
+
+
+def test_a_smaller_ingest_removes_the_stale_rows(
+    pg_url: str, pg_tables: StoreTables
+) -> None:
+    store = PgStore(pg_url, pg_tables.chunks)
+    store.sync(rows(), [table()], BGE_SMALL)
+    # A chunking change gives the Defender table one row fewer, and the
+    # Impervia table parent is no longer produced.
+    smaller = [row for row in rows() if row.id != DOUBLE_HUNG_ID]
+
+    report = store.sync(smaller, [], BGE_SMALL)
+
+    assert [row[0] for row in stored_rows(pg_url, pg_tables.chunks)] == sorted(
+        row.id for row in smaller
+    )
+    assert stored_parents(pg_url, pg_tables.parents) == []
+    assert (report.chunks_deleted, report.parents_deleted) == (1, 1)
+
+
+# Two files with the same name in different folders, so only the source path
+# tells their rows apart.
+DEALER_A = "dealer-a/spec.pdf"
+DEALER_B = "dealer-b/spec.pdf"
+
+
+def dealer_rows(source: str, count: int) -> list[Row]:
+    return [
+        Row(
+            f"{source}::p1::body::{index}",
+            f"{source} body {index}",
+            [1.0, 0.0, 0.0],
+            {"source": source, "page": 1},
+        )
+        for index in range(count)
+    ]
+
+
+def dealer_parent(source: str) -> TableParent:
+    return TableParent(f"{source}::p1::table::0", f"{source} table", source, 1)
+
+
+def dealer_ingest() -> tuple[list[Row], list[TableParent]]:
+    return (
+        dealer_rows(DEALER_A, 2) + dealer_rows(DEALER_B, 3),
+        [dealer_parent(DEALER_A), dealer_parent(DEALER_B)],
+    )
+
+
+def test_a_failed_source_keeps_its_rows(pg_url: str, pg_tables: StoreTables) -> None:
+    store = PgStore(pg_url, pg_tables.chunks)
+    store.sync(*dealer_ingest(), BGE_SMALL)
+
+    # dealer-a fails to convert, dealer-b now gives one chunk fewer.
+    report = store.sync(
+        dealer_rows(DEALER_B, 2),
+        [dealer_parent(DEALER_B)],
+        BGE_SMALL,
+        failed_sources=frozenset({DEALER_A}),
+    )
+
+    assert [row[0] for row in stored_rows(pg_url, pg_tables.chunks)] == [
+        f"{DEALER_A}::p1::body::0",
+        f"{DEALER_A}::p1::body::1",
+        f"{DEALER_B}::p1::body::0",
+        f"{DEALER_B}::p1::body::1",
+    ]
+    assert [row[0] for row in stored_parents(pg_url, pg_tables.parents)] == [
+        f"{DEALER_A}::p1::table::0",
+        f"{DEALER_B}::p1::table::0",
+    ]
+    assert (report.chunks_deleted, report.parents_deleted) == (1, 0)
+
+
+def test_a_removed_source_loses_every_row(pg_url: str, pg_tables: StoreTables) -> None:
+    store = PgStore(pg_url, pg_tables.chunks)
+    store.sync(*dealer_ingest(), BGE_SMALL)
+
+    # dealer-a is removed from the docs folder.
+    report = store.sync(dealer_rows(DEALER_B, 3), [dealer_parent(DEALER_B)], BGE_SMALL)
+
+    assert all(
+        row[0].startswith(DEALER_B) for row in stored_rows(pg_url, pg_tables.chunks)
+    )
+    assert [row[0] for row in stored_parents(pg_url, pg_tables.parents)] == [
+        f"{DEALER_B}::p1::table::0"
+    ]
+    assert (report.chunks_deleted, report.parents_deleted) == (2, 1)
+
+
+def test_a_stale_row_without_a_source_is_removed_when_a_source_failed(
+    pg_url: str, pg_tables: StoreTables
+) -> None:
+    store = PgStore(pg_url, pg_tables.chunks)
+    # The answer-key test rows carry no source in their metadata.
+    store.sync(rows(), [], BGE_SMALL)
+
+    report = store.sync([], [], BGE_SMALL, failed_sources=frozenset({DEALER_A}))
+
+    assert stored_rows(pg_url, pg_tables.chunks) == []
+    assert report.chunks_deleted == 3

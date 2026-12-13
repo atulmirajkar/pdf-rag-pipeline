@@ -2,7 +2,7 @@
 
 import os
 import re
-from collections.abc import Sequence
+from collections.abc import Sequence, Set
 from dataclasses import dataclass
 
 import numpy as np
@@ -60,11 +60,16 @@ class SyncReport:
     Attributes:
         chunks_written: Chunk rows inserted or updated.
         parents_written: Table parent rows inserted or updated.
+        chunks_deleted: Stale chunk rows removed, whose ids this ingest did not
+            produce and whose file did not fail.
+        parents_deleted: Stale table parent rows removed, by the same rule.
         model: The model the store holds after the write.
     """
 
     chunks_written: int
     parents_written: int
+    chunks_deleted: int
+    parents_deleted: int
     model: StoreModel
 
 
@@ -101,9 +106,12 @@ class PgStore:
         chunks: Sequence[StoredChunk],
         parents: Sequence[TableParent],
         model: StoreModel,
+        failed_sources: Set[str] = frozenset(),
     ) -> SyncReport:
         """Write one ingest into the store, in one transaction.
 
+        Afterwards the store holds exactly this ingest's rows, plus the last
+        good rows of the files that failed to convert.
         Readers see the old content or the new, never a mix, and a failure
         leaves the old content.
 
@@ -111,6 +119,8 @@ class PgStore:
             chunks: Every chunk of the ingest, with its vector.
             parents: Every table parent of the ingest.
             model: The model that embedded the chunks.
+            failed_sources: Sources, relative to the docs root, that failed to
+                convert in this ingest, such as "dealer-a/spec.pdf".
 
         Returns:
             What was written.
@@ -168,7 +178,22 @@ class PgStore:
                     ).format(sql.Identifier(self._tables.parents)),
                     parent_rows,
                 )
-        return SyncReport(len(chunk_rows), len(parent_rows), model)
+            # Step 6: remove the rows this ingest did not write, such as
+            # body::6 of a page that now gives 6 body chunks instead of 7.
+            failed = sorted(failed_sources)
+            chunks_deleted = _delete_stale(
+                conn, self._tables.chunks, [row[0] for row in chunk_rows], failed
+            )
+            parents_deleted = _delete_stale(
+                conn, self._tables.parents, [row[0] for row in parent_rows], failed
+            )
+        return SyncReport(
+            chunks_written=len(chunk_rows),
+            parents_written=len(parent_rows),
+            chunks_deleted=chunks_deleted,
+            parents_deleted=parents_deleted,
+            model=model,
+        )
 
     def _lock(self, conn: psycopg.Connection[TupleRow]) -> None:
         """Take the store's write lock until commit, waiting a bounded time.
@@ -192,6 +217,41 @@ class PgStore:
                 f"store {self._tables.chunks} is being written by another ingest, "
                 f"gave up after waiting {self._lock_timeout_seconds:g} s"
             ) from err
+
+
+def _delete_stale(
+    conn: psycopg.Connection[TupleRow],
+    table: str,
+    kept_ids: list[str],
+    failed_sources: list[str],
+) -> int:
+    """Delete the rows of a table that this ingest did not write.
+
+    A row is stale when its id is not among this ingest's ids, unless its
+    source failed to convert: a damaged "dealer-a/spec.pdf" keeps its last
+    good rows, while a healthy "dealer-b/spec.pdf" in the same run loses the
+    ids it no longer produces.
+    A row without a source cannot belong to a failed file, so it is deleted
+    when stale; a plain `source <> ALL(failed)` would be NULL for it and keep
+    it whenever any file failed.
+
+    Args:
+        conn: A connection inside the sync's transaction.
+        table: The chunk table or the parent table.
+        kept_ids: Every id this ingest wrote into the table.
+        failed_sources: Sources that failed to convert.
+
+    Returns:
+        The number of rows deleted.
+    """
+    cursor = conn.execute(
+        sql.SQL(
+            "DELETE FROM {} WHERE NOT id = ANY(%s) "
+            "AND NOT coalesce(metadata->>'source' = ANY(%s), false)"
+        ).format(sql.Identifier(table)),
+        (kept_ids, failed_sources),
+    )
+    return cursor.rowcount
 
 
 def _create_tables(
