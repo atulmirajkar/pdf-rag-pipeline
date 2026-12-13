@@ -4,14 +4,16 @@ Inputs are the answer-key pages after Docling's cleanup and footnote linking,
 or short pages modeled on the local-only extra corpus where named.
 """
 
+from pathlib import Path
+
 import pytest
-from catalog_rag.pages import PageRecords, chunk_page
 from fakes import FakeTokenCounter
 from snapshots import normalized_snapshot
 
 from catalog_rag.chunking import context_prefix
-from catalog_rag.convert import PageMarkdown
+from catalog_rag.convert import LoadedDocument, PageMarkdown
 from catalog_rag.footnotes import Footnote, PageWithFootnotes, link_footnotes
+from catalog_rag.pages import ChunkRecords, chunk_document, chunk_page
 
 IMPERVIA = "impervia-spec-sheet-pros.pdf"
 DEFENDER = "defender-series-vinyl-windows-spec-sheet.pdf"
@@ -31,7 +33,7 @@ METADATA_KEYS = {
 }
 
 
-def answer_key_page(source: str, page_number: int) -> PageRecords:
+def answer_key_page(source: str, page_number: int) -> ChunkRecords:
     """Chunk an answer-key page after linking footnotes over its whole PDF."""
     pages = {
         n: normalized_snapshot(source, n) for n in range(1, PAGE_COUNTS[source] + 1)
@@ -41,7 +43,7 @@ def answer_key_page(source: str, page_number: int) -> PageRecords:
     return chunk_page(source, page, linked, BGE_SMALL)
 
 
-def short_page(body: str, counter: FakeTokenCounter = BGE_SMALL) -> PageRecords:
+def short_page(body: str, counter: FakeTokenCounter = BGE_SMALL) -> ChunkRecords:
     """Chunk a one-page document without footnotes."""
     page = PageMarkdown(page_number=1, markdown=body, ocr=False)
     linked = PageWithFootnotes(footnotes=(), body=body)
@@ -141,3 +143,37 @@ def test_body_unit_over_max_names_the_page() -> None:
 
 def test_same_page_twice_gives_identical_records() -> None:
     assert answer_key_page(IMPERVIA, 2) == answer_key_page(IMPERVIA, 2)
+
+
+def snapshot_document(source: str) -> LoadedDocument:
+    """An answer-key PDF as the loader gives it, from Docling's snapshots."""
+    pages = tuple(
+        PageMarkdown(page_number=n, markdown=normalized_snapshot(source, n), ocr=False)
+        for n in range(1, PAGE_COUNTS[source] + 1)
+    )
+    return LoadedDocument(source=source, path=Path("docs") / source, pages=pages)
+
+
+def test_document_chunks_are_its_pages_chunks_in_page_order() -> None:
+    records = chunk_document(snapshot_document(IMPERVIA), BGE_SMALL)
+    pages = [answer_key_page(IMPERVIA, n) for n in (1, 2, 3)]
+    assert records.chunks == tuple(c for page in pages for c in page.chunks)
+    assert records.parents == tuple(p for page in pages for p in page.parents)
+
+
+def test_document_links_footnotes_across_its_pages() -> None:
+    # The claim on page 1 and its footnote on page 3 are linked only when the
+    # whole document is read before any page is chunked.
+    chunks = chunk_document(snapshot_document(IMPERVIA), BGE_SMALL).chunks
+    claim = next(c for c in chunks if "- 73x more impact resistant\n" in c.text)
+    # The claim's chunk also holds the paragraph before it, which links
+    # footnote 1, so footnote 2 is found among its links.
+    links: list[str] = claim.metadata["footnote_ids"]
+    linked: list[str] = [c.text for c in chunks if c.id in links]
+    assert any(text.startswith("Footnote 2: Impact testing") for text in linked)
+    assert f"{IMPERVIA}::p3::footnote::1" in claim.metadata["footnote_ids"]
+
+
+def test_document_without_pages_has_no_chunks() -> None:
+    empty = LoadedDocument(source="dealer-a/empty.md", path=Path("empty.md"), pages=())
+    assert chunk_document(empty, BGE_SMALL) == ChunkRecords(chunks=(), parents=())

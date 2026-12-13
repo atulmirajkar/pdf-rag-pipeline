@@ -1,4 +1,4 @@
-"""One page's chunks, ready to embed, and its table parents.
+"""A document's and a page's chunks, ready to embed, and their table parents.
 
 A page gives three kinds of chunks, each counted from 0 in reading order:
 body text, table rows and footnotes.
@@ -12,8 +12,13 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from catalog_rag.chunking import ChunkKind, body_chunks, chunk_id, context_prefix
-from catalog_rag.convert import PageMarkdown
-from catalog_rag.footnotes import Footnote, PageWithFootnotes, read_footnote_links
+from catalog_rag.convert import LoadedDocument, PageMarkdown
+from catalog_rag.footnotes import (
+    Footnote,
+    PageWithFootnotes,
+    link_footnotes,
+    read_footnote_links,
+)
 from catalog_rag.sections import Section, split_sections
 from catalog_rag.tables import (
     TableParent,
@@ -44,16 +49,45 @@ class PageChunk:
 
 
 @dataclass(frozen=True, slots=True)
-class PageRecords:
-    """A page's chunks, body then table rows then footnotes, and its tables."""
+class ChunkRecords:
+    """Chunks, body then table rows then footnotes per page, and table parents."""
 
     chunks: tuple[PageChunk, ...]
     parents: tuple[TableParent, ...]
 
 
+def chunk_document(document: LoadedDocument, counter: TokenCounter) -> ChunkRecords:
+    """Build a document's chunks and table parents, page by page.
+
+    Footnotes are linked over the whole document before any page is chunked,
+    because a claim and its footnote can sit on different pages: Impervia p1
+    `73x more impact resistant` links footnote 2 on p3.
+
+    Args:
+        document: The loaded document, its pages in order.
+        counter: The embedding model's token counter.
+
+    Returns:
+        Each page's chunks and parents in page order.
+
+    Raises:
+        ValueError: Naming the file and page, if a page cannot be chunked.
+    """
+    linked = link_footnotes(
+        {page.page_number: page.markdown for page in document.pages}
+    )
+    chunks: list[PageChunk] = []
+    parents: list[TableParent] = []
+    for page in document.pages:
+        records = chunk_page(document.source, page, linked[page.page_number], counter)
+        chunks.extend(records.chunks)
+        parents.extend(records.parents)
+    return ChunkRecords(chunks=tuple(chunks), parents=tuple(parents))
+
+
 def chunk_page(
     source: str, page: PageMarkdown, linked: PageWithFootnotes, counter: TokenCounter
-) -> PageRecords:
+) -> ChunkRecords:
     """Build a page's chunks and table parents.
 
     Args:
@@ -126,7 +160,7 @@ def chunk_page(
 
     # Step 4: footnotes, one chunk each.
     chunks.extend(_footnote_chunks(base, linked.footnotes, counter))
-    return PageRecords(chunks=tuple(chunks), parents=tuple(parents))
+    return ChunkRecords(chunks=tuple(chunks), parents=tuple(parents))
 
 
 def _footnote_chunks(
