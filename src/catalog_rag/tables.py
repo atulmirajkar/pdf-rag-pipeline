@@ -421,3 +421,86 @@ def table_records(
     return TableRecords(
         parent=TableParent(id=parent_id, text=parent_text), rows=tuple(rows)
     )
+
+
+def table_lines(block: str, counter: TokenCounter) -> list[str]:
+    r"""Write a block that `parse_table` rejects as lines of body text.
+
+    Such a block has no header and value pairs to build rows from: a header
+    without data rows, the Encompass spec sheet p2 colors
+    `| WHITE | ALMOND 3 | FOSSIL |`, or one column, a manual's table of
+    contents.
+    Each line becomes a unit of its section's body text, its cells joined by
+    " | " without the padding.
+
+    Args:
+        block: The markdown lines of one table.
+        counter: The embedding model's token counter.
+
+    Returns:
+        The lines, without the separator line, a line over max_tokens cut at
+        spaces into pieces up to target_tokens: the 250 Series fixed manual p7
+        holds a drawing's size call-outs in one cell of 2116 tokens.
+
+    Example:
+        >>> from dataclasses import dataclass
+        >>> @dataclass
+        ... class WhitespaceTokenCounter:
+        ...     max_input_tokens: int = 510
+        ...     def count_tokens(self, text: str) -> int:
+        ...         return len(text.split())
+        >>> block = "| WHITE   | ALMOND 3   |\n|---------|------------|"
+        >>> table_lines(block, WhitespaceTokenCounter())
+        ['WHITE | ALMOND 3']
+    """
+    limits = chunk_limits(counter)
+    lines: list[str] = []
+    for line in block.split("\n"):
+        cells: list[str] = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        # The separator line holds only dashes and colons.
+        if all(not cell.strip("-: ") for cell in cells):
+            continue
+        text = _PAIR_SEPARATOR.join(cell for cell in cells if cell)
+        lines.extend(
+            _split_words(text, counter, limits.max_tokens, limits.target_tokens)
+        )
+    return lines
+
+
+def _split_words(
+    text: str, counter: TokenCounter, max_tokens: int, target_tokens: int
+) -> list[str]:
+    """Cut a line with no columns or sentences to cut at into pieces at spaces.
+
+    Args:
+        text: The line.
+        counter: The embedding model's token counter.
+        max_tokens: The most tokens the line may have to stay whole.
+        target_tokens: What the pieces of a cut line aim for.
+
+    Returns:
+        The line when it fits max_tokens, otherwise its words in pieces that
+        fill up to target_tokens.
+
+    Example:
+        >>> from dataclasses import dataclass
+        >>> @dataclass
+        ... class WhitespaceTokenCounter:
+        ...     max_input_tokens: int = 110
+        ...     def count_tokens(self, text: str) -> int:
+        ...         return len(text.split())
+        >>> _split_words("6-0/6-0 5-0/6-0 4-6/6-0", WhitespaceTokenCounter(), 2, 2)
+        ['6-0/6-0 5-0/6-0', '4-6/6-0']
+    """
+    if counter.count_tokens(text) <= max_tokens:
+        return [text]
+    pieces: list[str] = []
+    group: list[str] = []
+    for word in text.split():
+        # The word would take the piece over the target, so the piece is done.
+        if group and counter.count_tokens(" ".join([*group, word])) > target_tokens:
+            pieces.append(" ".join(group))
+            group = []
+        group.append(word)
+    pieces.append(" ".join(group))
+    return pieces

@@ -1,0 +1,143 @@
+"""Tests for assembling one page's chunks and table parents.
+
+Inputs are the answer-key pages after Docling's cleanup and footnote linking,
+or short pages modeled on the local-only extra corpus where named.
+"""
+
+import pytest
+from catalog_rag.pages import PageRecords, chunk_page
+from fakes import FakeTokenCounter
+from snapshots import normalized_snapshot
+
+from catalog_rag.chunking import context_prefix
+from catalog_rag.convert import PageMarkdown
+from catalog_rag.footnotes import Footnote, PageWithFootnotes, link_footnotes
+
+IMPERVIA = "impervia-spec-sheet-pros.pdf"
+DEFENDER = "defender-series-vinyl-windows-spec-sheet.pdf"
+PAGE_COUNTS = {IMPERVIA: 3, DEFENDER: 2}
+# bge-small's text budget: max_tokens 410, target_tokens 307, min_tokens 40.
+BGE_SMALL = FakeTokenCounter(max_input_tokens=510)
+# max_tokens 20, target_tokens 15, min_tokens 7, counted by eye.
+SMALL = FakeTokenCounter(max_input_tokens=120)
+METADATA_KEYS = {
+    "source",
+    "page",
+    "kind",
+    "section",
+    "footnote_ids",
+    "parent_id",
+    "ocr",
+}
+
+
+def answer_key_page(source: str, page_number: int) -> PageRecords:
+    """Chunk an answer-key page after linking footnotes over its whole PDF."""
+    pages = {
+        n: normalized_snapshot(source, n) for n in range(1, PAGE_COUNTS[source] + 1)
+    }
+    linked = link_footnotes(pages)[page_number]
+    page = PageMarkdown(page_number=page_number, markdown=pages[page_number], ocr=False)
+    return chunk_page(source, page, linked, BGE_SMALL)
+
+
+def short_page(body: str, counter: FakeTokenCounter = BGE_SMALL) -> PageRecords:
+    """Chunk a one-page document without footnotes."""
+    page = PageMarkdown(page_number=1, markdown=body, ocr=False)
+    linked = PageWithFootnotes(footnotes=(), body=body)
+    return chunk_page("dealer-a/spec.pdf", page, linked, counter)
+
+
+ALL_PAGES = [(IMPERVIA, 1), (IMPERVIA, 2), (IMPERVIA, 3), (DEFENDER, 1), (DEFENDER, 2)]
+
+
+def test_table_rows_point_to_their_parent_under_their_section() -> None:
+    records = answer_key_page(IMPERVIA, 2)
+    rows = [chunk for chunk in records.chunks if chunk.metadata["kind"] == "table_row"]
+    assert [row.id for row in rows] == [
+        f"{IMPERVIA}::p2::table_row::{index}" for index in range(12)
+    ]
+    assert [parent.id for parent in records.parents] == [f"{IMPERVIA}::p2::table::0"]
+    assert {row.metadata["parent_id"] for row in rows} == {f"{IMPERVIA}::p2::table::0"}
+    assert {row.metadata["section"] for row in rows} == {"Product Specifications"}
+    assert rows[2].text.startswith('Vent Casement | Min. Width: 17-1/2" | ')
+
+
+@pytest.mark.parametrize(("source", "page_number"), ALL_PAGES)
+def test_index_counts_per_kind_and_page_from_zero(
+    source: str, page_number: int
+) -> None:
+    records = answer_key_page(source, page_number)
+    for kind in ("body", "table_row", "footnote"):
+        ids = [c.id for c in records.chunks if c.metadata["kind"] == kind]
+        assert ids == [
+            f"{source}::p{page_number}::{kind}::{index}" for index in range(len(ids))
+        ]
+
+
+@pytest.mark.parametrize(("source", "page_number"), ALL_PAGES)
+def test_every_chunk_has_the_same_metadata(source: str, page_number: int) -> None:
+    for chunk in answer_key_page(source, page_number).chunks:
+        assert set(chunk.metadata) == METADATA_KEYS
+        assert chunk.metadata["source"] == source
+        assert chunk.metadata["page"] == page_number
+        assert chunk.metadata["ocr"] is False
+        assert chunk.text
+        assert "data-fn" not in chunk.text
+
+
+@pytest.mark.parametrize(("source", "page_number"), ALL_PAGES)
+def test_embed_text_is_the_prefix_then_the_text_and_fits(
+    source: str, page_number: int
+) -> None:
+    for chunk in answer_key_page(source, page_number).chunks:
+        assert chunk.embed_text == context_prefix(chunk.metadata) + chunk.text
+        assert BGE_SMALL.count_tokens(chunk.embed_text) <= 510
+
+
+def test_link_token_becomes_the_body_chunks_footnote_id() -> None:
+    chunks = answer_key_page(IMPERVIA, 1).chunks
+    claim = next(c for c in chunks if "- 73x more impact resistant\n" in c.text)
+    assert claim.metadata["kind"] == "body"
+    assert f"{IMPERVIA}::p3::footnote::1" in claim.metadata["footnote_ids"]
+
+
+def test_footnote_chunk_index_is_its_position_on_the_page() -> None:
+    chunks = answer_key_page(IMPERVIA, 3).chunks
+    # The page 1 claim's link token `<sup data-fn="3:1">2</sup>` points here.
+    footnote = next(c for c in chunks if c.id == f"{IMPERVIA}::p3::footnote::1")
+    assert footnote.text.startswith("Footnote 2: Impact testing performance")
+    assert footnote.metadata["section"] is None
+    assert footnote.metadata["footnote_ids"] == []
+
+
+def test_rejected_table_lines_become_body_text_of_their_section() -> None:
+    # The Encompass spec sheet p2 writes color names as a header-only table.
+    records = short_page("## Colors\n\n| WHITE | ALMOND 3 | FOSSIL |\n|---|---|---|")
+    assert records.parents == ()
+    assert [
+        (c.metadata["kind"], c.metadata["section"], c.text) for c in records.chunks
+    ] == [("body", "Colors", "WHITE | ALMOND 3 | FOSSIL")]
+
+
+def test_context_prefix_over_the_budget_raises() -> None:
+    heading = " ".join(["Heading"] * 101)
+    with pytest.raises(ValueError, match=r"^dealer-a/spec\.pdf p1: context prefix"):
+        short_page(f"## {heading}\n\nWhite")
+
+
+def test_footnote_too_long_for_one_chunk_raises() -> None:
+    footnote = Footnote(number=8, text=" ".join(["word"] * 25), line=0, plain=False)
+    page = PageMarkdown(page_number=3, markdown="", ocr=False)
+    linked = PageWithFootnotes(footnotes=(footnote,), body="")
+    with pytest.raises(ValueError, match=r"^dealer-a/spec\.pdf p3: footnote 8 "):
+        chunk_page("dealer-a/spec.pdf", page, linked, SMALL)
+
+
+def test_body_unit_over_max_names_the_page() -> None:
+    with pytest.raises(ValueError, match=r"^dealer-a/spec\.pdf p1: unit "):
+        short_page("## Warranty\n\n" + " ".join(["word"] * 21), SMALL)
+
+
+def test_same_page_twice_gives_identical_records() -> None:
+    assert answer_key_page(IMPERVIA, 2) == answer_key_page(IMPERVIA, 2)

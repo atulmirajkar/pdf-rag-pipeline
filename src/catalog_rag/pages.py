@@ -1,0 +1,215 @@
+"""One page's chunks, ready to embed, and its table parents.
+
+A page gives three kinds of chunks, each counted from 0 in reading order:
+body text, table rows and footnotes.
+Every chunk carries the same metadata keys, so a query reads them the same
+way whatever the kind, and its embedded text is the context prefix followed by
+its text, `impervia spec sheet pros | page 2 | Product Specifications | ...`.
+"""
+
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from typing import Any
+
+from catalog_rag.chunking import ChunkKind, body_chunks, chunk_id, context_prefix
+from catalog_rag.convert import PageMarkdown
+from catalog_rag.footnotes import Footnote, PageWithFootnotes, read_footnote_links
+from catalog_rag.sections import Section, split_sections
+from catalog_rag.tables import (
+    TableParent,
+    TablePlace,
+    TableRow,
+    table_lines,
+    table_records,
+)
+from catalog_rag.tokens import CONTEXT_PREFIX_BUDGET, TokenCounter, chunk_limits
+
+
+@dataclass(frozen=True, slots=True)
+class PageChunk:
+    """One chunk of a page, before it is embedded.
+
+    Attributes:
+        id: Such as "impervia-spec-sheet-pros.pdf::p2::table_row::2".
+        text: The text shown in results, link tokens removed.
+        embed_text: The context prefix followed by the text, what is embedded.
+        metadata: "source", "page", "kind", "section", "footnote_ids",
+            "parent_id" (table rows, otherwise None) and "ocr", as stored.
+    """
+
+    id: str
+    text: str
+    embed_text: str
+    metadata: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class PageRecords:
+    """A page's chunks, body then table rows then footnotes, and its tables."""
+
+    chunks: tuple[PageChunk, ...]
+    parents: tuple[TableParent, ...]
+
+
+def chunk_page(
+    source: str, page: PageMarkdown, linked: PageWithFootnotes, counter: TokenCounter
+) -> PageRecords:
+    """Build a page's chunks and table parents.
+
+    Args:
+        source: Path relative to the docs root, with extension.
+        page: The page as converted, for its number and OCR flag.
+        linked: The page after footnote linking over its whole document.
+        counter: The embedding model's token counter.
+
+    Returns:
+        The page's chunks and table parents.
+
+    Raises:
+        ValueError: Naming the file and page, if a unit, a table row or a
+            footnote cannot fit max_tokens, or a context prefix is over its
+            budget.
+    """
+    where = f"{source} p{page.page_number}"
+
+    # Step 1: tables to row chunks and parents, ids continuing the page's
+    # count; a block that is no usable table, the Encompass p2 colors
+    # `| WHITE | ALMOND 3 | FOSSIL |`, becomes lines of its section's body.
+    rows: list[tuple[TableRow, str | None]] = []
+    parents: list[TableParent] = []
+    sections: list[Section] = []
+    for section in split_sections(linked.body):
+        lines: list[str] = []
+        for block in section.tables:
+            place = TablePlace(source, page.page_number, len(parents), len(rows))
+            records = table_records(block, section.heading, place, counter)
+            # No usable table, such as a header without data rows: it has no
+            # rows or parent, so its lines are kept as body text of this
+            # section instead of being lost, `WHITE | ALMOND 3 | FOSSIL`.
+            if records is None:
+                lines.extend(table_lines(block, counter))
+                continue
+            parents.append(records.parent)
+            rows.extend((row, section.heading) for row in records.rows)
+        # The section goes on to body chunking with those lines added after its
+        # own paragraphs and list items; `replace` copies the frozen section,
+        # keeping its heading and tables.
+        sections.append(replace(section, units=section.units + tuple(lines)))
+
+    # Step 2: body chunks, their link tokens read into footnote ids. For
+    # Impervia p1: `- 73x more impact resistant<sup data-fn="3:1">2</sup>`
+    # gives `impervia-spec-sheet-pros.pdf::p3::footnote::1`.
+    try:
+        bodies = body_chunks(sections, counter)
+    except ValueError as err:
+        raise ValueError(f"{where}: {err}") from err
+    base: dict[str, Any] = {
+        "source": source,
+        "page": page.page_number,
+        "ocr": page.ocr,
+    }
+    chunks: list[PageChunk] = []
+    for index, body in enumerate(bodies):
+        linked_text = read_footnote_links(body.text)
+        footnote_ids: list[str] = [
+            chunk_id(source, link.page_number, "footnote", link.index)
+            for link in linked_text.links
+        ]
+        metadata = _metadata(base, "body", body.section, footnote_ids)
+        chunks.append(_page_chunk(index, linked_text.text, metadata, counter))
+
+    # Step 3: table rows, which already carry their footnote ids.
+    for index, (row, heading) in enumerate(rows):
+        metadata = _metadata(base, "table_row", heading, row.footnote_ids)
+        metadata["parent_id"] = row.parent_id
+        chunks.append(_page_chunk(index, row.text, metadata, counter))
+
+    # Step 4: footnotes, one chunk each.
+    chunks.extend(_footnote_chunks(base, linked.footnotes, counter))
+    return PageRecords(chunks=tuple(chunks), parents=tuple(parents))
+
+
+def _footnote_chunks(
+    base: dict[str, Any], footnotes: Sequence[Footnote], counter: TokenCounter
+) -> list[PageChunk]:
+    """Make one chunk per footnote of a page, never split.
+
+    A footnote's index is its position on the page, which is what the link
+    tokens in body text and table cells point at, so splitting one would shift
+    the ids of the footnotes after it.
+    Measured over the answer key and the extra corpus, the longest footnote is
+    128 tokens, within every candidate model's max_tokens.
+
+    Args:
+        base: The page's metadata: source, page and OCR flag.
+        footnotes: The page's footnotes in page order.
+        counter: The embedding model's token counter.
+
+    Returns:
+        The footnote chunks, such as index 1 on Impervia p3,
+        "Footnote 2: Impact testing performance based on testing 10 samples".
+
+    Raises:
+        ValueError: Naming the file and page, if a footnote is over max_tokens.
+    """
+    max_tokens = chunk_limits(counter).max_tokens
+    chunks: list[PageChunk] = []
+    for index, footnote in enumerate(footnotes):
+        text = f"Footnote {footnote.number}: {footnote.text}"
+        if counter.count_tokens(text) > max_tokens:
+            raise ValueError(
+                f"{base['source']} p{base['page']}: footnote {footnote.number} "
+                f"is over {max_tokens} tokens"
+            )
+        metadata = _metadata(base, "footnote", None, [])
+        chunks.append(_page_chunk(index, text, metadata, counter))
+    return chunks
+
+
+def _metadata(
+    base: dict[str, Any],
+    kind: ChunkKind,
+    section: str | None,
+    footnote_ids: Sequence[str],
+) -> dict[str, Any]:
+    return {
+        **base,
+        "kind": kind,
+        "section": section,
+        "footnote_ids": list(footnote_ids),
+        "parent_id": None,
+    }
+
+
+def _page_chunk(
+    index: int, text: str, metadata: dict[str, Any], counter: TokenCounter
+) -> PageChunk:
+    """Give a chunk its id and its embedded text.
+
+    Args:
+        index: 0-based position among the page's chunks of its kind.
+        text: The chunk text.
+        metadata: The chunk metadata, with source, page and kind.
+        counter: The embedding model's token counter.
+
+    Returns:
+        The chunk.
+
+    Raises:
+        ValueError: If the context prefix is over its budget, which points to
+            body text read as a heading: the longest measured is 57 tokens.
+    """
+    source, page_number = metadata["source"], metadata["page"]
+    prefix = context_prefix(metadata)
+    prefix_tokens = counter.count_tokens(prefix)
+    if prefix_tokens > CONTEXT_PREFIX_BUDGET:
+        raise ValueError(
+            f"{source} p{page_number}: context prefix of {prefix_tokens} tokens is "
+            f"over {CONTEXT_PREFIX_BUDGET}: {prefix!r:.80}"
+        )
+    return PageChunk(
+        id=chunk_id(source, page_number, metadata["kind"], index),
+        text=text,
+        embed_text=prefix + text,
+        metadata=metadata,
+    )

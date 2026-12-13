@@ -14,6 +14,7 @@ from catalog_rag.tables import (
     TablePlace,
     parse_table,
     row_text,
+    table_lines,
     table_records,
 )
 from catalog_rag.tokens import CONTEXT_PREFIX_BUDGET
@@ -383,3 +384,39 @@ def test_row_that_cannot_fit_raises_with_its_page(block: str) -> None:
         ValueError, match=r"^impervia-spec-sheet-pros\.pdf p2: row .* over 2 tokens$"
     ):
         table_records(block, None, impervia_place(), counter_with_max_tokens(2))
+
+
+@pytest.mark.parametrize(
+    ("block", "lines"),
+    [
+        # A header without data rows, the Encompass spec sheet p2 colors.
+        (
+            "| WHITE   | ALMOND 3   | FOSSIL   |\n|---------|------------|----------|",
+            ["WHITE | ALMOND 3 | FOSSIL"],
+        ),
+        # A one-column table of contents, as in the lifestyle casement manual p1.
+        (
+            "| Product Selection Guide            |\n"
+            "|------------------------------------|\n"
+            "| Size and Performance Data LS-CM-2  |\n"
+            "| Features and Options LS-CM-3       |",
+            [
+                "Product Selection Guide",
+                "Size and Performance Data LS-CM-2",
+                "Features and Options LS-CM-3",
+            ],
+        ),
+    ],
+)
+def test_rejected_table_is_written_as_lines(block: str, lines: list[str]) -> None:
+    assert table_lines(block, BGE_SMALL) == lines
+
+
+def test_rejected_table_line_over_max_is_cut_at_spaces() -> None:
+    # The 250 Series fixed manual p7 holds a drawing's size call-outs in one
+    # cell of 2116 tokens.
+    sizes = " ".join(f"{width}-0/5-0" for width in range(30))
+    block = f"| {sizes} |\n|---|"
+    lines = table_lines(block, counter_with_max_tokens(20))
+    assert all(len(line.split()) <= 15 for line in lines)
+    assert " ".join(lines) == sizes
