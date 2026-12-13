@@ -37,9 +37,8 @@ clearly-labelled fake embedding is acceptable as a last resort - tell us why.
 from __future__ import annotations
 
 import argparse
-import json
 import logging
-import os
+from collections.abc import Iterable, Set
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -47,7 +46,9 @@ from typing import Any
 from catalog_rag import convert
 from catalog_rag.embeddings import get_embedder
 from catalog_rag.pages import chunk_document, chunk_documents
+from catalog_rag.pg_store import DATABASE_URL, PgStore
 from catalog_rag.registry import CONVERTERS, DEFAULT_CONVERTER
+from catalog_rag.store import StoreModel
 from catalog_rag.tables import TableParent
 
 logger = logging.getLogger(__name__)
@@ -58,9 +59,6 @@ PAGE_BREAK = "\f"
 
 DEFAULT_DOCS_DIR = Path(__file__).parent / "docs"
 SUPPORTED_SUFFIXES = {".md", ".txt"}
-DATABASE_URL = os.environ.get(
-    "DATABASE_URL", "postgresql://postgres:postgres@localhost:5432/screen"
-)
 
 
 # --------------------------------------------------------------------------- #
@@ -91,6 +89,9 @@ STORE: list[Chunk] = []
 # The whole tables that table-row chunks point to with their ``parent_id``,
 # stored but not embedded, filled by ``ingest`` next to ``STORE``.
 PARENTS: dict[str, TableParent] = {}
+# Sources of the last ingest that failed to load or chunk, such as a damaged
+# "dealer-a/spec.pdf", so pg_save keeps their previous rows in Postgres too.
+FAILED_SOURCES: set[str] = set()
 
 
 # --------------------------------------------------------------------------- #
@@ -256,6 +257,8 @@ def ingest(docs_dir: Path) -> None:
     PARENTS.clear()
     PARENTS.update(kept_parents)
     PARENTS.update((parent.id, parent) for parent in corpus.records.parents)
+    FAILED_SOURCES.clear()
+    FAILED_SOURCES.update(failed)
 
 
 # --------------------------------------------------------------------------- #
@@ -314,35 +317,48 @@ def display_store(
 # the ``chunks`` table (idempotent on ``id``) and then read back for display.
 # Start the database with: docker compose up -d --wait
 # --------------------------------------------------------------------------- #
-def pg_save(chunks: list[Chunk], url: str = DATABASE_URL) -> None:
-    """Upsert ``chunks`` into Postgres, creating the table if needed."""
-    import psycopg
-    from pgvector.psycopg import register_vector
+def pg_save(
+    chunks: list[Chunk],
+    url: str = DATABASE_URL,
+    parents: Iterable[TableParent] = (),
+    failed_sources: Set[str] = frozenset(),
+) -> None:
+    """Write ``chunks`` into the Postgres store ``chunks``, as ``ingest.py`` does.
 
+    One checked transaction, so the skeleton and the ingest command share one
+    write path: the store ends up holding exactly these chunks and parents,
+    plus the previous rows of the failed sources, and a store built with
+    another model is refused instead of mixed.
+    The model is the one the chunks name in their ``embedding_model``.
+
+    Args:
+        chunks: Every chunk of the ingest, such as ``STORE``.
+        url: The database, DATABASE_URL by default.
+        parents: Every table parent of the ingest, such as ``PARENTS``.
+        failed_sources: Sources whose previous rows stay, such as
+            ``FAILED_SOURCES``.
+
+    Raises:
+        ValueError: If the first chunk names no embedding model, or two chunks
+            or parents share an id.
+        StoreMismatchError: If the chunks name different models, or the store
+            holds another model or dimension.
+        StoreUnavailableError: If Postgres cannot be reached.
+    """
+    # No chunk names a model to check the store against, so nothing is
+    # written, as the provided function did.
     if not chunks:
         return
-    dim = len(chunks[0].embedding)
-    with psycopg.connect(url, autocommit=True) as conn:
-        conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
-        register_vector(conn)
-        # NOTE: the vector column dimension is fixed when the table is created.
-        # If you change embedding models, run: docker compose down -v
-        conn.execute(
-            f"CREATE TABLE IF NOT EXISTS chunks ("
-            f"id text PRIMARY KEY, text text NOT NULL, "
-            f"metadata jsonb NOT NULL DEFAULT '{{}}', embedding vector({dim}))"
-        )
-        with conn.cursor() as cur:
-            cur.executemany(
-                "INSERT INTO chunks (id, text, metadata, embedding) "
-                "VALUES (%s, %s, %s, %s) ON CONFLICT (id) DO UPDATE SET "
-                "text = EXCLUDED.text, metadata = EXCLUDED.metadata, "
-                "embedding = EXCLUDED.embedding",
-                [
-                    (c.id, c.text, json.dumps(c.metadata, default=str), c.embedding)
-                    for c in chunks
-                ],
-            )
+    first = chunks[0]
+    identity = first.metadata.get("embedding_model")
+    if not isinstance(identity, str):
+        raise ValueError(f"chunk {first.id} names no embedding model")
+    PgStore(url).sync(
+        chunks,
+        list(parents),
+        StoreModel(identity, len(first.embedding)),
+        failed_sources=failed_sources,
+    )
 
 
 def pg_load(url: str = DATABASE_URL) -> list[Chunk]:
@@ -351,16 +367,19 @@ def pg_load(url: str = DATABASE_URL) -> list[Chunk]:
     from pgvector.psycopg import register_vector
 
     with psycopg.connect(url) as conn:
-        register_vector(conn)
         # to_regclass always returns one row, holding NULL when the table is missing.
         row = conn.execute("SELECT to_regclass('public.chunks')").fetchone()
         if row is None or row[0] is None:
             return []
+        # Only now: in a database where no store was ever written the vector
+        # type does not exist yet, and register_vector would fail.
+        register_vector(conn)
         rows = conn.execute(
             "SELECT id, text, metadata, embedding FROM chunks ORDER BY id"
         ).fetchall()
     return [
-        Chunk(id=r[0], text=r[1], metadata=r[2], embedding=[float(x) for x in r[3]])
+        # pgvector 0.5 returns a Vector, which is not iterable.
+        Chunk(id=r[0], text=r[1], metadata=r[2], embedding=r[3].to_list())
         for r in rows
     ]
 
@@ -390,9 +409,9 @@ def main() -> None:
 
     ingest(args.docs)
     if args.store == "postgres":
-        pg_save(STORE)
+        pg_save(STORE, DATABASE_URL, PARENTS.values(), FAILED_SOURCES)
         print(f"Saved {len(STORE)} chunks to Postgres; displaying rows read back.")
-        display_store(pg_load(), full=args.full)
+        display_store(pg_load(DATABASE_URL), full=args.full)
     else:
         display_store(full=args.full)
 

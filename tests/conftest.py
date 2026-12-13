@@ -4,6 +4,8 @@ import uuid
 from collections.abc import Iterator
 
 import pytest
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
 
 from catalog_rag.pg_store import (
     DATABASE_URL,
@@ -68,3 +70,26 @@ def pg_tables(pg_url: str) -> Iterator[StoreTables]:
     yield tables
     with connect(pg_url) as conn:
         drop_store(conn, tables)
+
+
+@pytest.fixture
+def pg_database(pg_url: str) -> Iterator[str]:
+    """Give a test its own throwaway database and drop it afterwards.
+
+    The provided `pg_save` and `pg_load` always use the table `chunks`, so a
+    test of them gets a database of its own instead of a store of its own.
+
+    Yields:
+        The new database's connection string.
+    """
+    name = f"t_{uuid.uuid4().hex[:8]}"
+    with connect(pg_url) as conn:
+        # CREATE DATABASE cannot run inside a transaction.
+        conn.autocommit = True
+        conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+    yield make_conninfo(pg_url, dbname=name)
+    with connect(pg_url) as conn:
+        conn.autocommit = True
+        conn.execute(
+            sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name))
+        )
