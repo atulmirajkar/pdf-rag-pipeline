@@ -1,10 +1,24 @@
 """Unit tests for searching the in-memory store."""
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import pytest
+from store_records import (
+    BGE_SMALL,
+    DOUBLE_HUNG_ID,
+    E5_SMALL,
+    FOOTNOTE_8,
+    FOOTNOTE_8_ID,
+    PARENT_ID,
+    PARENT_TEXT,
+    QUESTION,
+    VENT_CASEMENT,
+    VENT_CASEMENT_ID,
+    Row,
+    rows,
+    table,
+)
 
 from catalog_rag.store import (
     MemoryStore,
@@ -14,51 +28,15 @@ from catalog_rag.store import (
     StoredParent,
     StoredRecord,
     StoreMismatchError,
-    StoreModel,
     stored_metadata,
 )
+from catalog_rag.tables import TableParent
 
 if TYPE_CHECKING:
     from screen import Chunk
 
     # mypy proves the provided chunk can be stored without a conversion.
     _provided_chunk: StoredChunk = Chunk(id="", text="", embedding=[])
-
-BGE_SMALL = StoreModel("bge-small@5c38ec7c405ec4b44b94cc5a9bb96e735b38267a", 3)
-E5_SMALL = StoreModel("e5-small@ffb93f3bd4047442299a41ebb6fa998a38507c52", 3)
-
-VENT_CASEMENT_ID = "impervia-spec-sheet-pros.pdf::p2::table_row::2"
-VENT_CASEMENT = (
-    'Vent Casement | Min. Width: 17-1/2" | Min. Height: 20" | '
-    'Max. Width: 37-1/2" | Max. Height: 79-1/2"'
-)
-FOOTNOTE_8_ID = "impervia-spec-sheet-pros.pdf::p3::footnote::7"
-FOOTNOTE_8 = 'Vent casement with impact glass max width is 35-1/2".'
-DOUBLE_HUNG_ID = "defender-series-vinyl-windows-spec-sheet.pdf::p2::table_row::1"
-DOUBLE_HUNG = 'Double-Hung | Min. Width: 17.875"'
-
-
-@dataclass(slots=True)
-class Row:
-    """A chunk as ingest hands it over, shaped like the provided Chunk."""
-
-    id: str
-    text: str
-    embedding: list[float]
-    metadata: dict[str, Any] = field(default_factory=dict)
-
-
-def rows() -> list[Row]:
-    # Unit vectors, so each score is the dot product with the question below:
-    # 1.0 for the vent casement row, 0.6 for footnote 8, 0.0 for Double-Hung.
-    return [
-        Row(DOUBLE_HUNG_ID, DOUBLE_HUNG, [0.0, 0.0, 1.0], {"page": 2}),
-        Row(FOOTNOTE_8_ID, FOOTNOTE_8, [0.6, 0.8, 0.0], {"page": 3}),
-        Row(VENT_CASEMENT_ID, VENT_CASEMENT, [1.0, 0.0, 0.0], {"page": 2}),
-    ]
-
-
-QUESTION = [1.0, 0.0, 0.0]
 
 
 def ids(results: Sequence[SearchResult]) -> list[str]:
@@ -257,24 +235,6 @@ def test_contains_matches_a_quote_literally() -> None:
     assert ids(results) == [VENT_CASEMENT_ID]
 
 
-PARENT_ID = "impervia-spec-sheet-pros.pdf::p2::table::0"
-PARENT_TEXT = "## Product Specifications\n\n| Style | Min. Width | ..."
-
-
-@dataclass(frozen=True, slots=True)
-class Table:
-    """A table parent as chunking hands it over, frozen like its records."""
-
-    id: str
-    text: str
-    source: str
-    page: int
-
-
-def table() -> Table:
-    return Table(PARENT_ID, PARENT_TEXT, "impervia-spec-sheet-pros.pdf", 2)
-
-
 def test_memory_store_is_a_store() -> None:
     # mypy checks the assignment, so a missing or mistyped member fails.
     store: Store = MemoryStore(rows(), [table()], BGE_SMALL)
@@ -286,6 +246,16 @@ def test_a_frozen_table_record_is_a_stored_parent() -> None:
     parent: StoredParent = table()
 
     assert parent.source == "impervia-spec-sheet-pros.pdf"
+
+
+def test_chunkings_table_parent_is_a_stored_parent() -> None:
+    # mypy checks the assignment, so the store takes chunking's parents as
+    # they are, without a conversion in ingest.
+    parent: StoredParent = TableParent(
+        PARENT_ID, PARENT_TEXT, "impervia-spec-sheet-pros.pdf", 2
+    )
+
+    assert (parent.source, parent.page) == ("impervia-spec-sheet-pros.pdf", 2)
 
 
 def test_get_returns_the_chunks_in_the_requested_order() -> None:

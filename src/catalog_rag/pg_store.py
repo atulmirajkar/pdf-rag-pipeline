@@ -2,18 +2,29 @@
 
 import os
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 
+import numpy as np
 import psycopg
+from pgvector.psycopg import register_vector
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict
+from psycopg.rows import TupleRow
+from psycopg.types.json import Jsonb
 
 from catalog_rag.store import (
+    DEFAULT_TABLE,
+    StoredChunk,
+    StoredParent,
     StoreMismatchError,
     StoreModel,
     StoreTables,
     empty_store_message,
     mismatch_message,
+    parent_metadata,
+    store_tables,
+    stored_metadata,
 )
 
 DATABASE_URL = os.environ.get(
@@ -38,6 +49,179 @@ class StoreUnavailableError(Exception):
     """Postgres cannot be reached, or refuses the connection."""
 
 
+class StoreBusyError(Exception):
+    """Another ingest is writing the same store and did not finish in time."""
+
+
+@dataclass(frozen=True, slots=True)
+class SyncReport:
+    """What one ingest wrote, for the ingest summary.
+
+    Attributes:
+        chunks_written: Chunk rows inserted or updated.
+        parents_written: Table parent rows inserted or updated.
+        model: The model the store holds after the write.
+    """
+
+    chunks_written: int
+    parents_written: int
+    model: StoreModel
+
+
+class PgStore:
+    """A store in Postgres: a chunk table and its parent table.
+
+    Each call opens its own connection: a CLI run makes one sync or one
+    query, so there is no connection to keep open between calls.
+    """
+
+    def __init__(
+        self,
+        url: str = DATABASE_URL,
+        table: str = DEFAULT_TABLE,
+        lock_timeout_seconds: float = 60,
+    ) -> None:
+        """Name the store; nothing connects until the first call.
+
+        Args:
+            url: The database, DATABASE_URL by default.
+            table: The chunk table, such as "chunks" or "chunks_e5_small".
+            lock_timeout_seconds: How long a sync waits for another ingest of
+                the same store before giving up.
+
+        Raises:
+            ValueError: If the table name is not a valid store name.
+        """
+        self._url = url
+        self._tables = store_tables(table)
+        self._lock_timeout_seconds = lock_timeout_seconds
+
+    def sync(
+        self,
+        chunks: Sequence[StoredChunk],
+        parents: Sequence[StoredParent],
+        model: StoreModel,
+    ) -> SyncReport:
+        """Write one ingest into the store, in one transaction.
+
+        Readers see the old content or the new, never a mix, and a failure
+        leaves the old content.
+
+        Args:
+            chunks: Every chunk of the ingest, with its vector.
+            parents: Every table parent of the ingest.
+            model: The model that embedded the chunks.
+
+        Returns:
+            What was written.
+
+        Raises:
+            StoreMismatchError: If the store holds another model or dimension,
+                or a chunk names another model.
+            StoreBusyError: If another ingest of this store holds it longer
+                than the lock timeout.
+            StoreUnavailableError: If Postgres cannot be reached.
+        """
+        # Step 1: build every row before connecting, so a chunk that names
+        # another model fails before any lock is taken.
+        chunk_rows = [
+            (
+                chunk.id,
+                chunk.text,
+                Jsonb(stored_metadata(chunk, model.identity)),
+                np.asarray(chunk.embedding, dtype=np.float32),
+            )
+            for chunk in chunks
+        ]
+        parent_rows = [
+            (parent.id, parent.text, Jsonb(parent_metadata(parent)))
+            for parent in parents
+        ]
+        with connect(self._url) as conn, conn.transaction():
+            # Step 2: one writer per store. A second ingest of chunks waits
+            # here holding nothing, so the two cannot deadlock.
+            self._lock(conn)
+            # Step 3: compare the store with this run's model before creating
+            # or writing anything in it, so bge-small rows never meet
+            # e5-small vectors. The vector type must exist to read the store.
+            conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
+            register_vector(conn)
+            check_write(self._tables.chunks, read_state(conn, self._tables), model)
+            # Step 4: create the tables of a new store, such as chunks_e5_small.
+            _create_tables(conn, self._tables, model.dimension)
+            # Step 5: upsert on the stable id, so a rerun rewrites the same rows.
+            with conn.cursor() as cursor:
+                cursor.executemany(
+                    sql.SQL(
+                        "INSERT INTO {} (id, text, metadata, embedding) "
+                        "VALUES (%s, %s, %s, %s) ON CONFLICT (id) DO UPDATE SET "
+                        "text = EXCLUDED.text, metadata = EXCLUDED.metadata, "
+                        "embedding = EXCLUDED.embedding"
+                    ).format(sql.Identifier(self._tables.chunks)),
+                    chunk_rows,
+                )
+                cursor.executemany(
+                    sql.SQL(
+                        "INSERT INTO {} (id, text, metadata) VALUES (%s, %s, %s) "
+                        "ON CONFLICT (id) DO UPDATE SET "
+                        "text = EXCLUDED.text, metadata = EXCLUDED.metadata"
+                    ).format(sql.Identifier(self._tables.parents)),
+                    parent_rows,
+                )
+        return SyncReport(len(chunk_rows), len(parent_rows), model)
+
+    def _lock(self, conn: psycopg.Connection[TupleRow]) -> None:
+        """Take the store's write lock until commit, waiting a bounded time.
+
+        Args:
+            conn: A connection inside the sync's transaction.
+
+        Raises:
+            StoreBusyError: If the lock is not free within the timeout.
+        """
+        timeout_ms = round(self._lock_timeout_seconds * 1000)
+        conn.execute(
+            "SELECT set_config('lock_timeout', %s, true)", (f"{timeout_ms}ms",)
+        )
+        try:
+            conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtext(%s))", (self._tables.chunks,)
+            )
+        except psycopg.errors.LockNotAvailable as err:
+            raise StoreBusyError(
+                f"store {self._tables.chunks} is being written by another ingest, "
+                f"gave up after waiting {self._lock_timeout_seconds:g} s"
+            ) from err
+
+
+def _create_tables(
+    conn: psycopg.Connection[TupleRow], tables: StoreTables, dimension: int
+) -> None:
+    """Create a store's two tables when they do not exist yet.
+
+    The chunk table has the shape the provided `pg_save` creates, so
+    `pg_load` and `display_store` read it unchanged.
+
+    Args:
+        conn: A connection inside the sync's transaction.
+        tables: The store.
+        dimension: Values per vector, 384 for bge-small.
+    """
+    conn.execute(
+        sql.SQL(
+            "CREATE TABLE IF NOT EXISTS {} (id text PRIMARY KEY, "
+            "text text NOT NULL, metadata jsonb NOT NULL DEFAULT '{{}}', "
+            "embedding vector({}))"
+        ).format(sql.Identifier(tables.chunks), sql.Literal(dimension))
+    )
+    conn.execute(
+        sql.SQL(
+            "CREATE TABLE IF NOT EXISTS {} (id text PRIMARY KEY, "
+            "text text NOT NULL, metadata jsonb NOT NULL DEFAULT '{{}}')"
+        ).format(sql.Identifier(tables.parents))
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class StoreState:
     """What a store holds, read before every write and every query.
@@ -53,7 +237,7 @@ class StoreState:
     identity: str | None
 
 
-def connect(url: str) -> psycopg.Connection[tuple[object, ...]]:
+def connect(url: str) -> psycopg.Connection[TupleRow]:
     """Open a connection, turning a failure into one line that names the fix.
 
     Args:
@@ -76,9 +260,7 @@ def connect(url: str) -> psycopg.Connection[tuple[object, ...]]:
         ) from err
 
 
-def drop_store(
-    conn: psycopg.Connection[tuple[object, ...]], tables: StoreTables
-) -> None:
+def drop_store(conn: psycopg.Connection[TupleRow], tables: StoreTables) -> None:
     """Drop both tables of a store, if they exist, in the caller's transaction.
 
     Args:
@@ -134,9 +316,7 @@ def _reason(err: psycopg.OperationalError) -> str:
     return re.sub(r"\s+", " ", reason.removeprefix("FATAL:")).strip()
 
 
-def read_state(
-    conn: psycopg.Connection[tuple[object, ...]], tables: StoreTables
-) -> StoreState:
+def read_state(conn: psycopg.Connection[TupleRow], tables: StoreTables) -> StoreState:
     """Read a store's vector dimension and model.
 
     The dimension comes from the system catalog, because
