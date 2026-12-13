@@ -242,35 +242,17 @@ def link_footnotes(markdown_by_page: Mapping[int, str]) -> dict[int, PageWithFoo
         ['Impact testing.']
     """
     # Step 1: every page's lines, and the lines that may be footnotes.
-    # For Impervia: found[3] holds footnotes 1 to 19, found[1] and found[2]
-    # are empty, and found_lines[3] holds the 19 lines they are on.
+    # For Impervia: found[3] holds footnotes 1 to 19.
     lines: dict[int, list[str]] = {
         page: markdown.split("\n") for page, markdown in markdown_by_page.items()
     }
     found: dict[int, tuple[Footnote, ...]] = {
         page: find_footnotes(markdown) for page, markdown in markdown_by_page.items()
     }
-    found_lines: dict[int, set[int]] = {
-        page: {f.line for f in footnotes} for page, footnotes in found.items()
-    }
-    # Step 2: find the footnote of every marker, once, before any line is
-    # rewritten. A plain footnote is kept only if some marker links to it, and
-    # the kept footnotes decide the index each link token points at, so all
-    # links must be known first.
-    # For Impervia: {(1, 8): {2: (3, footnote 2)}, (1, 9): {}, ...}, line 8 of
-    # p1 is `- 73x more impact resistant<sup>2</sup>`, line 9 has no marker.
-    targets: dict[_LinePosition, _LineTargets] = {}
-    for page, page_lines in lines.items():
-        for line_number, line in enumerate(page_lines):
-            # A footnote's own line holds its number, not a marker.
-            if line_number in found_lines[page]:
-                continue
-            # Each number of each marker on the line is looked up on its own,
-            # `Fibrex<sup>2, 6, 7</sup>` looks up 2, 6 and 7.
-            targets[page, line_number] = {
-                number: _nearest(number, page, line_number, found)
-                for number in find_markers(line)
-            }
+
+    # Step 2: resolve targets across the document before keeping or indexing
+    # any candidate footnote.
+    targets = _find_targets(lines, found)
     # Step 3: keep every superscript footnote, and a plain one only when a
     # marker links to it, so a drawing label such as `4 9/16"` stays body text.
     # For Impervia all 19 footnotes are superscript and kept. On ProDealer p15
@@ -282,10 +264,14 @@ def link_footnotes(markdown_by_page: Mapping[int, str]) -> dict[int, PageWithFoo
         for target in line_targets.values()
         if target
     }
-    kept: dict[int, tuple[Footnote, ...]] = {
-        page: tuple(f for f in footnotes if not f.plain or (page, f) in linked)
-        for page, footnotes in found.items()
-    }
+    # Kept footnotes by page, in the order used to assign chunk indexes.
+    kept: dict[int, tuple[Footnote, ...]] = {}
+    for page, footnotes in found.items():
+        page_footnotes: list[Footnote] = []
+        for footnote in footnotes:
+            if not footnote.plain or (page, footnote) in linked:
+                page_footnotes.append(footnote)
+        kept[page] = tuple(page_footnotes)
     # Step 4: number the kept footnotes per page, the index a link token and
     # the footnote's chunk id use.
     # For Impervia: footnote 2 is the second kept footnote on p3, index 1, so
@@ -307,13 +293,38 @@ def link_footnotes(markdown_by_page: Mapping[int, str]) -> dict[int, PageWithFoo
         for line_number, line in enumerate(page_lines):
             if line_number in kept_lines:
                 body.append("")
-            elif line_number in found_lines[page]:
-                # A plain line no marker linked, such as a drawing label.
-                body.append(line)
+            elif (line_targets := targets.get((page, line_number))) is not None:
+                body.append(_link_line(line, line_targets, indexes))
             else:
-                body.append(_link_line(line, targets[page, line_number], indexes))
+                body.append(line)
         pages[page] = PageWithFootnotes(footnotes=kept[page], body="\n".join(body))
     return pages
+
+
+def _find_targets(
+    lines: Mapping[int, Sequence[str]],
+    found: Mapping[int, Sequence[Footnote]],
+) -> dict[_LinePosition, _LineTargets]:
+    """Resolve markers against the footnotes found on all pages.
+
+    Returns:
+        Marker targets by page and line, with entries only for lines that
+        contain reference markers. An unmatched marker maps to None.
+    """
+    targets: dict[_LinePosition, _LineTargets] = {}
+    for page, page_lines in lines.items():
+        footnote_lines = {footnote.line for footnote in found[page]}
+        for line_number, line in enumerate(page_lines):
+            # A candidate footnote line is never used as a reference.
+            if line_number in footnote_lines:
+                continue
+            numbers = find_markers(line)
+            if numbers:
+                targets[page, line_number] = {
+                    number: _nearest(number, page, line_number, found)
+                    for number in numbers
+                }
+    return targets
 
 
 def _link_line(

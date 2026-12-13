@@ -280,6 +280,23 @@ def test_link_footnotes(
     assert expected in body.split("\n")
 
 
+def test_linking_preserves_unmarked_lines_and_indexes_only_kept_footnotes() -> None:
+    pages = link_footnotes(
+        {
+            1: "Area 40 ft<sup>2</sup>\nOrdinary line\nClaim<sup>2, 9</sup>",
+            3: "- 1 Unreferenced plain note.\n- 2 Impact testing.",
+        }
+    )
+
+    assert pages[1].body.splitlines() == [
+        "Area 40 ft<sup>2</sup>",
+        "Ordinary line",
+        'Claim<sup data-fn="3:0">2</sup><sup>9</sup>',
+    ]
+    assert pages[3].body == "- 1 Unreferenced plain note.\n"
+    assert [footnote.number for footnote in pages[3].footnotes] == [2]
+
+
 def test_plain_footnote_is_kept_only_when_linked() -> None:
     # A drawing label has the plain footnote shape, modeled on the installation
     # manuals; the marker links the nearer real footnote, so the label stays
