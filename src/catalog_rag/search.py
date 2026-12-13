@@ -8,6 +8,14 @@ rows that contain them.
 """
 
 import re
+from collections.abc import Sequence
+
+from catalog_rag.store import SearchResult, Store
+
+# 20 nearest rows per search: room for larger corpora while reranking stays
+# under a second on a CPU (0.2 s for 20 candidates on docs/, 0.6 s with the
+# extra corpus).
+CANDIDATE_POOL = 20
 
 # A token with a digit in it: FL numbers, sizes, ratings and test codes, such
 # as 12604, 37-1/2, 0.15-0.47 or D256. "#" and quote marks are not part of it,
@@ -82,3 +90,45 @@ def holds_identifier(text: str, identifier: str) -> bool:
     before = r"(?<![0-9])" if lower[0].isdigit() else r"(?<![a-z])"
     after = r"(?![0-9])" if lower[-1].isdigit() else r"(?![a-z])"
     return re.search(before + re.escape(lower) + after, text.lower()) is not None
+
+
+def candidates(
+    store: Store,
+    vector: Sequence[float],
+    identifiers: Sequence[str],
+    k: int = CANDIDATE_POOL,
+) -> list[SearchResult]:
+    """Gather the rows the reranker will order: dense top k plus the lane.
+
+    Step 1: the k rows nearest to the question vector, whatever they say.
+    Step 2: when the question has identifiers, up to k more rows whose text
+    contains one of them, nearest first; for X1, the two Impervia sliding
+    window rows with "FL #: 12604".
+    The store matches a substring, so a lane row is kept only if
+    `holds_identifier` finds a whole value, dropping "FL #: 126045" for
+    12604; the k applies before that check, as the store's LIMIT does.
+    Step 3: one entry per id, so a row found by both searches is reranked
+    once.
+
+    Args:
+        store: The store to search, inside its `read()` block.
+        vector: The question's vector, from the store's model.
+        identifiers: From `question_identifiers`, empty for most questions.
+        k: Rows per search.
+
+    Returns:
+        Each row once with its cosine, highest first, equal scores by id,
+        the same order a store search gives.
+    """
+    # Step 1: dense search, for every question.
+    pool: dict[str, SearchResult] = {
+        result.id: result for result in store.search(vector, k)
+    }
+    # Step 2: identifier lane, only when the question names a code or value.
+    if identifiers:
+        for result in store.search(vector, k, contains=identifiers):
+            whole = any(holds_identifier(result.text, i) for i in identifiers)
+            # Step 3: a row the dense search found already keeps its entry.
+            if whole and result.id not in pool:
+                pool[result.id] = result
+    return sorted(pool.values(), key=lambda result: (-result.score, result.id))
