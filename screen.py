@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import Any
 
 from catalog_rag import convert
+from catalog_rag.embedded import embed_chunks
 from catalog_rag.embeddings import get_embedder
 from catalog_rag.pages import chunk_document, chunk_documents
 from catalog_rag.pg_store import DATABASE_URL, PgStore
@@ -239,17 +240,16 @@ def ingest(docs_dir: Path) -> None:
     for source in sorted(failed):
         logger.warning("Kept the previous chunks of %s, it failed to ingest", source)
 
-    chunks = corpus.records.chunks
-    vectors = embed_texts([chunk.embed_text for chunk in chunks])
+    records = embed_chunks(corpus.records.chunks, embedder)
     kept = [chunk for chunk in STORE if chunk.metadata["source"] in failed]
     STORE[:] = kept + [
         Chunk(
-            id=chunk.id,
-            text=chunk.text,
-            embedding=vector,
-            metadata=chunk.metadata | {"embedding_model": embedder.identity},
+            id=record.id,
+            text=record.text,
+            embedding=list(record.embedding),
+            metadata=record.metadata,
         )
-        for chunk, vector in zip(chunks, vectors, strict=True)
+        for record in records
     ]
     kept_parents = {
         parent.id: parent for parent in PARENTS.values() if parent.source in failed
