@@ -70,6 +70,37 @@ def test_table_rows_point_to_their_parent_under_their_section() -> None:
     assert rows[2].text.startswith('Vent Casement | Min. Width: 17-1/2" | ')
 
 
+def test_blank_table_row_is_skipped_before_numbering() -> None:
+    records = short_page(
+        "| Style | Max. Width |\n"
+        "|---|---|\n"
+        '| Single-Hung | 53.125" |\n'
+        "|   |   |\n"
+        '| Double-Hung | 53.125" |\n'
+        '|   | 111" |\n\n'
+        "| Style | Max. Width |\n"
+        "|---|---|\n"
+        '| Fixed | 68" |'
+    )
+
+    assert [chunk.text for chunk in records.chunks] == [
+        'Single-Hung | Max. Width: 53.125"',
+        'Double-Hung | Max. Width: 53.125"',
+        'Max. Width: 111"',
+        'Fixed | Max. Width: 68"',
+    ]
+    assert [chunk.id for chunk in records.chunks] == [
+        f"dealer-a/spec.pdf::p1::table_row::{index}" for index in range(4)
+    ]
+    first, second = records.parents
+    assert [chunk.metadata["parent_id"] for chunk in records.chunks] == [
+        first.id,
+        first.id,
+        first.id,
+        second.id,
+    ]
+
+
 @pytest.mark.parametrize(("source", "page_number"), ALL_PAGES)
 def test_index_counts_per_kind_and_page_from_zero(
     source: str, page_number: int

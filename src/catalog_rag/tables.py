@@ -399,6 +399,9 @@ def table_records(
             linked = read_footnote_links(cell)
             texts.append(linked.text)
             links.update(dict.fromkeys(linked.links))
+        # Skip blank rows before they consume an ID or become prefix-only chunks.
+        if not any(text.strip() for text in texts):
+            continue
         footnote_ids: tuple[str, ...] = tuple(
             chunk_id(place.source, link.page_number, "footnote", link.index)
             for link in links
