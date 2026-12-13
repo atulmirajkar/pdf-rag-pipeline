@@ -7,10 +7,17 @@ So a question's identifiers, such as 12604, 0.15-0.47 or D256, also fetch the
 rows that contain them.
 """
 
+import logging
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
 
+from catalog_rag.chunking import context_prefix
+from catalog_rag.rerank import Reranker
 from catalog_rag.store import SearchResult, Store
+
+logger = logging.getLogger(__name__)
 
 # 20 nearest rows per search: room for larger corpora while reranking stays
 # under a second on a CPU (0.2 s for 20 candidates on docs/, 0.6 s with the
@@ -132,3 +139,90 @@ def candidates(
             if whole and result.id not in pool:
                 pool[result.id] = result
     return sorted(pool.values(), key=lambda result: (-result.score, result.id))
+
+
+@dataclass(frozen=True, slots=True)
+class Reranked:
+    """A candidate with the reranker's score.
+
+    Attributes:
+        candidate: The row as the store returned it, with its cosine.
+        rerank_score: The cross-encoder's raw logit, such as 8.78 for Q2
+            against the Defender Double-Hung row.
+    """
+
+    candidate: SearchResult
+    rerank_score: float
+
+
+def passage(metadata: Mapping[str, Any], text: str) -> str:
+    """Rebuild the text a chunk was embedded with, for the reranker to read.
+
+    A table row such as 'Vent Casement | Min. Width: 17-1/2" | ...' does not
+    say which product it belongs to; the context prefix does, so the reranker
+    reads it as ingest embedded it.
+    Measured, reranking the bare text dropped MRR from 0.96 to 0.83 on the
+    answer key.
+    The prefix comes from the stored metadata with the function ingest used,
+    so nothing extra is stored; it equals ingest's embed_text for all 5,370
+    chunks of the answer key and the extra corpus.
+    An embedder's own document prefix, such as e5's "passage: ", is not part
+    of it, being an instruction for that embedder only.
+
+    Args:
+        metadata: The chunk's stored metadata, with "source", "page" and
+            "section".
+        text: The chunk's display text.
+
+    Returns:
+        The context prefix followed by the text.
+
+    Example:
+        >>> passage(
+        ...     {"source": "impervia-spec-sheet-pros.pdf", "page": 2,
+        ...      "section": "Product Specifications"},
+        ...     'Vent Casement | Max. Width: 37-1/2"',
+        ... )
+        'impervia spec sheet pros | page 2 | Product Specifications | Vent Casement | Max. Width: 37-1/2"'
+    """  # noqa: E501
+    return context_prefix(metadata) + text
+
+
+def rerank(
+    question: str, pool: Sequence[SearchResult], reranker: Reranker
+) -> list[Reranked]:
+    """Score every candidate against the question and order them.
+
+    A pair longer than the reranker's window would be cut silently by the
+    library, so it is counted first and logged with the chunk id; it is still
+    scored, because only that candidate's score suffers.
+    Measured on the real chunks, the longest pair is 455 of 512 tokens, so the
+    warning guards against longer questions and future documents.
+
+    Args:
+        question: The question as asked.
+        pool: From `candidates`.
+        reranker: The cross-encoder, or a fake in tests.
+
+    Returns:
+        One entry per candidate, highest rerank score first, equal scores by
+        id; empty for an empty pool.
+    """
+    passages = [passage(c.metadata, c.text) for c in pool]
+    window = reranker.max_pair_tokens if pool else 0
+    for candidate, text in zip(pool, passages, strict=True):
+        tokens = reranker.count_pair_tokens(question, text)
+        if tokens > window:
+            logger.warning(
+                "chunk %s and the question are %d tokens, over the reranker's "
+                "window of %d, so its score reads a cut passage",
+                candidate.id,
+                tokens,
+                window,
+            )
+    scores = reranker.score(question, passages)
+    reranked = [
+        Reranked(candidate, score)
+        for candidate, score in zip(pool, scores, strict=True)
+    ]
+    return sorted(reranked, key=lambda r: (-r.rerank_score, r.candidate.id))
