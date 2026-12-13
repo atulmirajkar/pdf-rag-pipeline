@@ -73,7 +73,7 @@ class FakeReranker:
 
     The share of the question's distinct words found in the passage, from 0
     to 1, is mapped to -5 to 5, about the range of the real reranker's logits,
-    so a test can build a winner and a loser around the 2.5 threshold.
+    so a test can build a winner and a loser around the default threshold.
     Tokens are whitespace-separated words, as in `FakeEmbedder`.
     """
 

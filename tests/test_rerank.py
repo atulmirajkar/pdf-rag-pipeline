@@ -24,7 +24,7 @@ def test_the_default_reranker_is_the_pinned_ms_marco_minilm() -> None:
     assert DEFAULT_RERANKER.model_id == "cross-encoder/ms-marco-MiniLM-L-6-v2"
     assert len(DEFAULT_RERANKER.revision) == 40
     int(DEFAULT_RERANKER.revision, 16)
-    assert DEFAULT_RERANKER.min_score == 2.5
+    assert DEFAULT_RERANKER.min_score == 3.5
 
 
 def test_a_spec_cannot_be_changed() -> None:

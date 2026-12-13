@@ -11,7 +11,7 @@ import logging
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from catalog_rag.chunking import context_prefix
 from catalog_rag.rerank import Reranker
@@ -226,3 +226,69 @@ def rerank(
         for candidate, score in zip(pool, scores, strict=True)
     ]
     return sorted(reranked, key=lambda r: (-r.rerank_score, r.candidate.id))
+
+
+# Why a question was answered or refused, for the output and the tests.
+type GateReason = Literal["score", "identifier", "below threshold"]
+
+
+@dataclass(frozen=True, slots=True)
+class GateDecision:
+    """Whether a question is answered, and why.
+
+    Attributes:
+        answered: False prints "No relevant results" instead of results.
+        reason: "score" when the best rerank score reaches the threshold,
+            "identifier" when it does not but a question identifier is in a
+            top result, "below threshold" otherwise.
+        best_score: The best rerank score, such as 0.65 for X2 "Which product
+            is FL 17355?", answered by its identifier.
+    """
+
+    answered: bool
+    reason: GateReason
+    best_score: float
+
+
+def gate(
+    reranked: Sequence[Reranked],
+    identifiers: Sequence[str],
+    min_score: float,
+    k: int,
+) -> GateDecision:
+    """Decide whether the documents answer the question.
+
+    Step 1: the best rerank score against the threshold, 3.5 for
+    ms-marco-MiniLM, which refuses N1 "What does a Defender Series window cost
+    per square foot?" at -0.65 and answers Q7 at 4.44.
+    Step 2: below it, a question identifier as a whole value in the text of
+    one of the top k still answers: a bare number gives the reranker little
+    to judge, so X2 "Which product is FL 17355?" scores 0.65 although the
+    Defender Sliding row with FL 17355 ranks first.
+    Only the best score counts; lower results are still shown, since they
+    often carry the supporting footnote.
+
+    Args:
+        reranked: From `rerank`, best first.
+        identifiers: From `question_identifiers`.
+        min_score: The threshold, the reranker spec's unless overridden.
+        k: How many results are shown, the ones an identifier must be in.
+
+    Returns:
+        The decision with its reason and the best score.
+
+    Raises:
+        ValueError: If there are no candidates; an empty store raises its own
+            message before the gate is reached.
+    """
+    if not reranked:
+        raise ValueError("no candidates to gate, the store returned none")
+    best = reranked[0].rerank_score
+    # Step 1: the reranker judges the best candidate relevant.
+    if best >= min_score:
+        return GateDecision(True, "score", best)
+    # Step 2: an exact code or value from the question is in a shown result.
+    for result in reranked[:k]:
+        if any(holds_identifier(result.candidate.text, i) for i in identifiers):
+            return GateDecision(True, "identifier", best)
+    return GateDecision(False, "below threshold", best)

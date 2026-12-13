@@ -40,16 +40,18 @@ class RerankerSpec:
 
 # Measured over 30 probe questions: the best rerank score separates answerable
 # from unanswerable questions with an AUC of 0.98, against 0.88 for the cosine.
-# 2.5 lies midway between the strongest rejected negative (1.89) and the
-# weakest natural-language positive (3.21), and any value from 2.0 to 3.0 gave
-# the same decisions.
+# On the answer key and the extra corpus, the strongest rejected negatives,
+# install time of a Defender double-hung and years of the Impervia warranty,
+# score 2.48, and the weakest answerable question, the FL number of the
+# Impervia sliding patio door, scores 4.44; 3.5 lies midway, and any value
+# from 2.49 to 4.44 gave the same decisions.
 # The revision is the repository's main commit on 2026-12-13, license
 # Apache-2.0.
 DEFAULT_RERANKER = RerankerSpec(
     name="ms-marco-minilm",
     model_id="cross-encoder/ms-marco-MiniLM-L-6-v2",
     revision="233902d25c440f23af6f7d6e94d2946bac0bee0a",
-    min_score=2.5,
+    min_score=3.5,
 )
 
 
@@ -113,7 +115,7 @@ def load_cross_encoder(spec: RerankerSpec) -> PairScorer:
     so the score scale is a library default: today the raw logit, such as 8.78
     for Q2 against the Defender Double-Hung row.
     If a later release defaulted to a sigmoid, every score would fall between
-    0 and 1, and the 2.5 threshold would refuse every question without error.
+    0 and 1, and the 3.5 threshold would refuse every question without error.
 
     Args:
         spec: The reranker to load.
