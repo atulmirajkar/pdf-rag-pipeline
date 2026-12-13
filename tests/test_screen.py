@@ -1,6 +1,8 @@
 """Tests for the functions of the provided skeleton that delegate to the package."""
 
 import math
+from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 from fakes import FakeEmbedder
@@ -26,3 +28,119 @@ def test_embed_texts_with_the_real_default_model() -> None:
 
     assert [len(vector) for vector in vectors] == [384, 384]
     assert all(math.isclose(math.hypot(*v), 1.0, abs_tol=1e-5) for v in vectors)
+
+
+DOCS = Path(__file__).parent.parent / "docs"
+COLORS = (
+    b"## Colors\n\nWhite\n\n| Style | Width |\n|---|---|\n| Vent Awning | 20 in |\n"
+)
+WARRANTY = (
+    b"## Warranty\n\nBacked by one of the strongest limited lifetime warranties.\n"
+)
+
+
+@pytest.fixture
+def embedder(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeEmbedder]:
+    """A fake default embedder with bge-small's window, and an empty store."""
+    fake = FakeEmbedder(window=510)
+    monkeypatch.setattr(screen, "get_embedder", lambda: fake)
+    monkeypatch.setattr(screen, "STORE", [])
+    monkeypatch.setattr(screen, "PARENTS", {})
+    yield fake
+
+
+def write_docs(root: Path, files: dict[str, bytes]) -> Path:
+    for name, content in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    return root
+
+
+def test_load_documents_walks_the_folder_in_source_order(tmp_path: Path) -> None:
+    docs = write_docs(
+        tmp_path,
+        {"warranty.md": WARRANTY, "dealer-a/spec.md": COLORS, "notes.csv": b"x"},
+    )
+    documents = screen.load_documents(docs)
+    assert [d.path for d in documents] == [
+        docs / "dealer-a/spec.md",
+        docs / "warranty.md",
+    ]
+    assert documents[1].text == WARRANTY.decode()
+
+
+def test_chunk_text_reads_form_feeds_as_page_breaks(embedder: FakeEmbedder) -> None:
+    chunks = screen.chunk_text(
+        "## Colors\n\nWhite\f## Glass\n\nLow-E", "dealer-a/spec.pdf"
+    )
+    assert [(c["id"], c["page"], c["section"], c["text"]) for c in chunks] == [
+        ("dealer-a/spec.pdf::p1::body::0", 1, "Colors", "White"),
+        ("dealer-a/spec.pdf::p2::body::0", 2, "Glass", "Low-E"),
+    ]
+    assert chunks[0]["embed_text"] == "spec | page 1 | Colors | White"
+    assert chunks[0]["ocr"] is False
+
+
+def test_chunk_text_of_an_empty_text_is_empty(embedder: FakeEmbedder) -> None:
+    assert screen.chunk_text("", "empty.md") == []
+
+
+def test_ingest_fills_the_store_with_embedded_chunks(
+    tmp_path: Path, embedder: FakeEmbedder
+) -> None:
+    screen.ingest(write_docs(tmp_path, {"dealer-a/spec.md": COLORS}))
+    assert [chunk.id for chunk in screen.STORE] == [
+        "dealer-a/spec.md::p1::body::0",
+        "dealer-a/spec.md::p1::table_row::0",
+    ]
+    row = screen.STORE[1]
+    # The chunk's text is shown; its embed_text, with the context prefix, is
+    # what the vector is made from.
+    assert row.text == "Vent Awning | Width: 20 in"
+    assert (
+        row.embedding
+        == embedder.embed_documents(
+            ["spec | page 1 | Colors | Vent Awning | Width: 20 in"]
+        )[0]
+    )
+    assert row.metadata["embedding_model"] == embedder.identity
+    assert row.metadata["parent_id"] == "dealer-a/spec.md::p1::table::0"
+    assert list(screen.PARENTS) == ["dealer-a/spec.md::p1::table::0"]
+
+
+def test_ingest_twice_gives_no_duplicates(
+    tmp_path: Path, embedder: FakeEmbedder
+) -> None:
+    docs = write_docs(tmp_path, {"dealer-a/spec.md": COLORS, "warranty.md": WARRANTY})
+    screen.ingest(docs)
+    first = list(screen.STORE)
+    screen.ingest(docs)
+    assert first == screen.STORE
+
+
+def test_ingest_drops_removed_files_and_keeps_failed_ones(
+    tmp_path: Path, embedder: FakeEmbedder
+) -> None:
+    docs = write_docs(tmp_path, {"dealer-a/spec.md": COLORS, "warranty.md": WARRANTY})
+    screen.ingest(docs)
+    kept = [c for c in screen.STORE if c.metadata["source"] == "dealer-a/spec.md"]
+    # The spec sheet can no longer be read, the warranty file is gone: the
+    # spec sheet's previous chunks and parent stay, the warranty's go.
+    (docs / "dealer-a/spec.md").write_bytes(b"## Colors\n\nWhite \xff\n")
+    (docs / "warranty.md").unlink()
+    screen.ingest(docs)
+    assert kept == screen.STORE
+    assert list(screen.PARENTS) == ["dealer-a/spec.md::p1::table::0"]
+
+
+@pytest.mark.slow
+def test_ingest_on_the_answer_key(embedder: FakeEmbedder) -> None:
+    screen.ingest(DOCS)
+    sources = {chunk.metadata["source"] for chunk in screen.STORE}
+    assert sources == {
+        "defender-series-vinyl-windows-spec-sheet.pdf",
+        "impervia-spec-sheet-pros.pdf",
+    }
+    assert all(len(chunk.embedding) == 8 for chunk in screen.STORE)
+    assert len(screen.PARENTS) == 2

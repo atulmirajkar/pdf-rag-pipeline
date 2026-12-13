@@ -38,12 +38,23 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from catalog_rag import convert
 from catalog_rag.embeddings import get_embedder
+from catalog_rag.pages import chunk_document, chunk_documents
+from catalog_rag.registry import CONVERTERS, DEFAULT_CONVERTER
+from catalog_rag.tables import TableParent
+
+logger = logging.getLogger(__name__)
+
+# Pages of a PDF in one Document.text are separated by a form feed, the page
+# break character that pdftotext also writes, so chunk_text can number them.
+PAGE_BREAK = "\f"
 
 DEFAULT_DOCS_DIR = Path(__file__).parent / "docs"
 SUPPORTED_SUFFIXES = {".md", ".txt"}
@@ -77,6 +88,9 @@ class Chunk:
 
 # The in-memory store. ``ingest`` must populate this.
 STORE: list[Chunk] = []
+# The whole tables that table-row chunks point to with their ``parent_id``,
+# stored but not embedded, filled by ``ingest`` next to ``STORE``.
+PARENTS: dict[str, TableParent] = {}
 
 
 # --------------------------------------------------------------------------- #
@@ -85,22 +99,91 @@ STORE: list[Chunk] = []
 def load_documents(docs_dir: Path) -> list[Document]:
     """Read every supported file under ``docs_dir`` and return Documents.
 
-    Think about: recursion, encoding errors, empty files, deterministic order.
+    PDFs are converted to markdown per page with the default converter
+    (Docling), `.md` and `.txt` files are read as one page.
+    A PDF's pages are joined with a form feed, so ``chunk_text`` can number
+    them again.
+
+    - Recursion: subfolders are walked, `docs/dealer-a/spec.pdf` included.
+    - Encoding errors: a `.md` or `.txt` file that is not UTF-8, or a PDF that
+      fails to convert, is logged and left out, never read with replacement
+      characters; the other files still load.
+    - Empty files: kept with empty text, they give no chunks.
+    - Deterministic order: sorted by the path relative to ``docs_dir``.
+
+    Args:
+        docs_dir: The docs root.
+
+    Returns:
+        One Document per loaded file.
+
+    Raises:
+        NotADirectoryError: If ``docs_dir`` is not a folder.
     """
-    raise NotImplementedError("TODO(candidate): implement load_documents")
+    loaded = convert.load_documents(docs_dir, CONVERTERS[DEFAULT_CONVERTER])
+    return [
+        Document(
+            path=document.path,
+            text=PAGE_BREAK.join(page.markdown for page in document.pages),
+        )
+        for document in loaded.documents
+    ]
 
 
 def chunk_text(text: str, source: str) -> list[dict[str, Any]]:
     """Split ``text`` into chunks.
 
-    Return a list of dicts, each with at least ``{"text": str}`` plus any
-    metadata you want to keep (e.g. char offsets, section heading).
+    The text is one document's markdown, its pages separated by form feeds.
 
-    Think about: chunk size and overlap, respecting structure (headings,
-    paragraphs, code blocks, lists) instead of cutting mid-sentence, and what
-    happens to very short or very long sections.
+    Why ``ingest`` does not call this function:
+    a chunk records whether its page was read by OCR, and that flag is per
+    page, but this function only receives the text and the source.
+    The provided ``Document(path, text)`` has no field for it either, so the
+    flag is lost on the way through ``load_documents`` and here.
+    The 250 Series B2B spec sheet shows why it matters: Docling reads its
+    outlined pages with OCR, 57 of its chunks are flagged, and a broken digit
+    in an OCR'd size table must stay recognizable as OCR text.
+    So ``ingest`` passes the loaded pages, each with its flag, straight to
+    the chunker, and the chunks made here always say ``ocr`` False.
+    Everything else matches: the same chunker, the same ids, pages and links.
+
+    - Chunk size: read from the default embedding model, bge-small: at most
+      410 tokens of text after a 100-token budget for the context prefix,
+      about 307 tokens when a section is cut, sections under 40 merge.
+    - Overlap: none; a long section is cut only between paragraphs and list
+      items, and no paragraph in the answer key or the extra corpus is longer
+      than a chunk, so no sentence is cut and nothing is repeated.
+    - Structure: a heading starts a section, and its heading goes before the
+      chunk's text when it is embedded; each table row is a chunk of its own
+      that repeats its column headers (`Vent Casement | Max. Width: 37-1/2"`);
+      each footnote is a chunk, linked from the claims that cite it.
+    - Very short sections merge with the next under both headings
+      (`Grilles / Window Hardware`); very long ones are cut between
+      paragraphs, and a table row too wide is cut into column groups that
+      repeat the row label.
+
+    Args:
+        text: The document's markdown, pages separated by form feeds.
+        source: The file's path relative to the docs root, with extension.
+
+    Returns:
+        One dict per chunk: "id", "text", "embed_text" (the context prefix and
+        the text, what is embedded) and the metadata keys "source", "page",
+        "kind", "section", "footnote_ids", "parent_id" and "ocr".
     """
-    raise NotImplementedError("TODO(candidate): implement chunk_text")
+    if not text:
+        return []
+    pages = tuple(
+        convert.PageMarkdown(page_number=number, markdown=markdown, ocr=False)
+        for number, markdown in enumerate(text.split(PAGE_BREAK), start=1)
+    )
+    document = convert.LoadedDocument(source=source, path=Path(source), pages=pages)
+    records = chunk_document(document, get_embedder())
+    return [
+        {"id": chunk.id, "text": chunk.text, "embed_text": chunk.embed_text}
+        | chunk.metadata
+        for chunk in records.chunks
+    ]
 
 
 def embed_texts(texts: list[str]) -> list[list[float]]:
@@ -126,9 +209,53 @@ def embed_texts(texts: list[str]) -> list[list[float]]:
 def ingest(docs_dir: Path) -> None:
     """Load, chunk and embed all documents, appending Chunks to ``STORE``.
 
-    Should be safe to call twice (no duplicate chunks).
+    The pages go from the loader to the chunker directly, so each chunk keeps
+    its page and whether that page was read by OCR.
+    Each chunk's embed_text, its context prefix and text, is embedded, and
+    its metadata names the model (``embedding_model``), so a store built with
+    one model is never searched with another.
+
+    Safe to call twice: ``STORE`` and ``PARENTS`` are replaced by this run's
+    records, whose ids are stable, so a second run gives the same records and
+    no duplicates.
+    A file that fails to load or chunk keeps its previous records, as the
+    Postgres store does, and a file no longer in ``docs_dir`` loses them.
+
+    Args:
+        docs_dir: The docs root.
+
+    Raises:
+        NotADirectoryError: If ``docs_dir`` is not a folder.
     """
-    raise NotImplementedError("TODO(candidate): implement ingest")
+    # The typed loader and chunker are called directly instead of
+    # load_documents and chunk_text above, because a Document's single text
+    # cannot carry each page's OCR flag: the 250 Series B2B spec sheet's
+    # outlined pages are read with OCR, and their chunks must say so.
+    loaded = convert.load_documents(docs_dir, CONVERTERS[DEFAULT_CONVERTER])
+    embedder = get_embedder()
+    corpus = chunk_documents(loaded.documents, embedder)
+    failed = loaded.failed_sources | corpus.failed_sources
+    for source in sorted(failed):
+        logger.warning("Kept the previous chunks of %s, it failed to ingest", source)
+
+    chunks = corpus.records.chunks
+    vectors = embed_texts([chunk.embed_text for chunk in chunks])
+    kept = [chunk for chunk in STORE if chunk.metadata["source"] in failed]
+    STORE[:] = kept + [
+        Chunk(
+            id=chunk.id,
+            text=chunk.text,
+            embedding=vector,
+            metadata=chunk.metadata | {"embedding_model": embedder.identity},
+        )
+        for chunk, vector in zip(chunks, vectors, strict=True)
+    ]
+    kept_parents = {
+        parent.id: parent for parent in PARENTS.values() if parent.source in failed
+    }
+    PARENTS.clear()
+    PARENTS.update(kept_parents)
+    PARENTS.update((parent.id, parent) for parent in corpus.records.parents)
 
 
 # --------------------------------------------------------------------------- #
