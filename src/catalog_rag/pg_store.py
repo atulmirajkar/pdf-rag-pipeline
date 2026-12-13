@@ -15,10 +15,13 @@ from psycopg.types.json import Jsonb
 
 from catalog_rag.store import (
     DEFAULT_TABLE,
+    SearchResult,
     StoredChunk,
     StoreMismatchError,
     StoreModel,
     StoreTables,
+    check_question,
+    check_search,
     check_unique_ids,
     check_vectors,
     empty_store_message,
@@ -211,6 +214,72 @@ class PgStore:
             model=model,
         )
 
+    def embedding_model(self) -> str | None:
+        """Return the model the stored chunks were embedded with.
+
+        Returns:
+            Such as "bge-small@5c38ec7...", None for a missing or empty store.
+
+        Raises:
+            StoreUnavailableError: If Postgres cannot be reached.
+        """
+        with connect(self._url) as conn:
+            return read_state(conn, self._tables).identity
+
+    def search(
+        self,
+        vector: Sequence[float],
+        k: int,
+        contains: Sequence[str] | None = None,
+    ) -> list[SearchResult]:
+        """Return the k chunks nearest to a question vector, by exact scan.
+
+        There is no vector index: at 6609 chunks an exact scan takes about
+        10 ms, and an HNSW index dropped an answer-key result from the top 5
+        in 3 of 5 builds.
+
+        Args:
+            vector: The question's vector, unit length, from the store's model.
+            k: How many results to return, at least 1.
+            contains: When given, only chunks whose text holds at least one of
+                these strings, ignoring case, such as ["12604", "0.15-0.47"]
+                for the identifiers of a question.
+
+        Returns:
+            Up to k results, highest score first, equal scores by id.
+
+        Raises:
+            ValueError: If k is below 1 or contains holds an empty string.
+            StoreMismatchError: If the store is missing or empty, or the
+                vector has another dimension.
+            StoreUnavailableError: If Postgres cannot be reached.
+        """
+        check_search(k, contains)
+        with connect(self._url) as conn:
+            # Step 1: the store's model, so a 768-value e5-base question meets
+            # a clear message instead of Postgres's "different vector
+            # dimensions 384 and 768".
+            model = check_read(self._tables.chunks, read_state(conn, self._tables))
+            check_question(vector, model)
+            # Rows holding any of no strings are none.
+            if contains is not None and not contains:
+                return []
+            # Step 2: the exact scan, ties ordered by id as in MemoryStore.
+            # The vector type exists, since the table holds a vector column.
+            register_vector(conn)
+            fetched = conn.execute(
+                _search_query(self._tables.chunks, contains),
+                {
+                    "q": np.asarray(vector, dtype=np.float32),
+                    "k": k,
+                    "contains": list(contains or []),
+                },
+            ).fetchall()
+        return [
+            SearchResult(str(row[0]), str(row[1]), dict(row[2]), float(row[3]))
+            for row in fetched
+        ]
+
     def _lock(self, conn: psycopg.Connection[TupleRow]) -> None:
         """Take the store's write lock until commit, waiting a bounded time.
 
@@ -268,6 +337,37 @@ def _delete_stale(
         (kept_ids, failed_sources),
     )
     return cursor.rowcount
+
+
+def _search_query(table: str, contains: Sequence[str] | None) -> sql.Composed:
+    """Build the nearest-chunk query, with the substring filter when asked.
+
+    The filter is `strpos`, a plain substring like Python's `in`, so the `%`
+    and `_` of a string such as "17_1/2" are not wildcards as under `LIKE`,
+    and both stores return the same rows.
+    The strings themselves are parameters, never part of the SQL text.
+
+    Args:
+        table: The chunk table.
+        contains: The strings a row must hold one of, or None for no filter.
+
+    Returns:
+        The query, with parameters q, k and contains.
+
+    Example:
+        >>> _search_query("chunks", ["12604"]).as_string()[:60]
+        'SELECT id, text, metadata, 1 - (embedding <=> %(q)s) FROM "c'
+    """
+    where = sql.SQL("")
+    if contains is not None:
+        where = sql.SQL(
+            "WHERE EXISTS (SELECT 1 FROM unnest(%(contains)s::text[]) AS s "
+            "WHERE strpos(lower(text), lower(s)) > 0) "
+        )
+    return sql.SQL(
+        "SELECT id, text, metadata, 1 - (embedding <=> %(q)s) FROM {} {}"
+        "ORDER BY embedding <=> %(q)s, id LIMIT %(k)s"
+    ).format(sql.Identifier(table), where)
 
 
 def _create_tables(

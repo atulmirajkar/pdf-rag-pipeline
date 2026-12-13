@@ -390,21 +390,12 @@ class MemoryStore:
             StoreMismatchError: If the store is empty or the vector has
                 another dimension.
         """
-        if k < 1:
-            raise ValueError(f"k must be at least 1, got {k}")
-        if contains is not None and "" in contains:
-            raise ValueError(
-                "contains holds an empty string, which matches every chunk"
-            )
+        check_search(k, contains)
         if not self._rows:
             raise StoreMismatchError(
                 "the in-memory store is empty: no chunks were ingested"
             )
-        if len(vector) != self._model.dimension:
-            raise StoreMismatchError(
-                f"the question vector has {len(vector)} values, the store holds "
-                f"{self._model.dimension} ({self._model.identity})"
-            )
+        check_question(vector, self._model)
         # Both sides are unit vectors, so the dot product is the cosine
         # similarity that Postgres reports as 1 - cosine distance.
         scores = self._vectors @ np.asarray(vector, dtype=np.float64)
@@ -504,6 +495,41 @@ def check_vectors(chunks: Iterable[StoredChunk], dimension: int) -> None:
                 f"chunk {chunk.id} has {len(chunk.embedding)} values, "
                 f"the store holds {dimension}"
             )
+
+
+def check_search(k: int, contains: Sequence[str] | None) -> None:
+    """Refuse search arguments that no store can answer as asked.
+
+    Args:
+        k: How many results the search should return.
+        contains: The strings a result must hold one of, or None.
+
+    Raises:
+        ValueError: If k is below 1, or contains holds an empty string, which
+            every chunk holds.
+    """
+    if k < 1:
+        raise ValueError(f"k must be at least 1, got {k}")
+    if contains is not None and "" in contains:
+        raise ValueError("contains holds an empty string, which matches every chunk")
+
+
+def check_question(vector: Sequence[float], model: StoreModel) -> None:
+    """Refuse a question vector from a model of another dimension.
+
+    Args:
+        vector: The question's vector.
+        model: The model the store holds.
+
+    Raises:
+        StoreMismatchError: If the vector has another number of values, such
+            as 768 from e5-base against a bge-small store of 384.
+    """
+    if len(vector) != model.dimension:
+        raise StoreMismatchError(
+            f"the question vector has {len(vector)} values, the store holds "
+            f"{model.dimension} ({model.identity})"
+        )
 
 
 def _index_by_id(records: Sequence[StoredRecord]) -> dict[str, StoredRecord]:
