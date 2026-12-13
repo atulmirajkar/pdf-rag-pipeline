@@ -9,7 +9,8 @@ This module imports no database driver, so in-memory use never loads one.
 
 import heapq
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -240,19 +241,93 @@ def stored_metadata(chunk: StoredChunk, identity: str) -> dict[str, Any]:
     return {**chunk.metadata, "embedding_model": identity}
 
 
+class StoredParent(Protocol):
+    """A table's parent record as ingest hands it to a store.
+
+    Chunking's table parent has these fields.
+    `source` lets a file that failed to convert keep its parents: when
+    `dealer-a/spec.pdf` fails, its rows are kept and still point to them.
+    """
+
+    @property
+    def id(self) -> str:
+        """Such as "impervia-spec-sheet-pros.pdf::p2::table::0"."""
+        ...
+
+    @property
+    def text(self) -> str:
+        """The section heading and the whole table as markdown."""
+        ...
+
+    @property
+    def source(self) -> str:
+        """The file's path relative to the docs root, with extension."""
+        ...
+
+    @property
+    def page(self) -> int:
+        """1-based page number."""
+        ...
+
+
 @dataclass(frozen=True, slots=True)
-class _StoredRow:
-    """What the in-memory store returns for a chunk, like a row of `chunks`.
+class StoredRecord:
+    """A stored chunk or table parent, fetched by id, with no score.
+
+    A row of `chunks` and a row of `chunks_parents` have the same columns
+    apart from the vector, so one record serves both.
 
     Attributes:
-        id: Such as "impervia-spec-sheet-pros.pdf::p2::table_row::2".
-        text: The display text.
-        metadata: The chunk's metadata with the store's `embedding_model`.
+        id: Such as "impervia-spec-sheet-pros.pdf::p3::footnote::7".
+        text: The display text, or for a parent the whole table.
+        metadata: A chunk's metadata with the store's `embedding_model`, or a
+            parent's `source` and `page`.
     """
 
     id: str
     text: str
     metadata: dict[str, Any]
+
+
+def parent_metadata(parent: StoredParent) -> dict[str, Any]:
+    """Return the metadata a store keeps for a table parent.
+
+    Args:
+        parent: The parent record.
+
+    Returns:
+        Its `source` and `page`, the keys a chunk's metadata uses for them.
+    """
+    return {"source": parent.source, "page": parent.page}
+
+
+class Store(Protocol):
+    """The reads a query makes, the same on every store."""
+
+    def read(self) -> AbstractContextManager[None]:
+        """Make every read inside the block see one ingest."""
+        ...
+
+    def embedding_model(self) -> str | None:
+        """Return the model the store holds, None when it is empty."""
+        ...
+
+    def search(
+        self,
+        vector: Sequence[float],
+        k: int,
+        contains: Sequence[str] | None = None,
+    ) -> list[SearchResult]:
+        """Return the k chunks nearest to a question vector."""
+        ...
+
+    def get(self, ids: Sequence[str]) -> list[StoredRecord]:
+        """Return the chunks with these ids, in this order."""
+        ...
+
+    def get_parent(self, parent_id: str) -> StoredRecord | None:
+        """Return a table parent, None when there is none with this id."""
+        ...
 
 
 class MemoryStore:
@@ -267,25 +342,48 @@ class MemoryStore:
     product, and the rows that a search returns.
     For 6609 chunks of 384 values a search takes 1.5 ms, the product 0.5 ms
     of it, where a Python loop over the vectors takes 200 ms.
+    The same records are also indexed by id, for fetching a row's footnotes
+    and its table parent.
     """
 
-    def __init__(self, chunks: Sequence[StoredChunk], model: StoreModel) -> None:
-        """Hold the chunks and their vectors.
+    def __init__(
+        self,
+        chunks: Sequence[StoredChunk],
+        parents: Iterable[StoredParent],
+        model: StoreModel,
+    ) -> None:
+        """Hold the chunks, their vectors and the table parents.
 
         Args:
             chunks: The chunks of one ingest, vectors from one model.
+            parents: The table parents of the same ingest.
             model: The model that embedded the chunks.
 
         Raises:
             StoreMismatchError: If a chunk's vector has another dimension or
                 its metadata names another model.
+            ValueError: If two chunks or two parents share an id.
         """
         self._model = model
         self._rows = [
-            _StoredRow(chunk.id, chunk.text, stored_metadata(chunk, model.identity))
+            StoredRecord(chunk.id, chunk.text, stored_metadata(chunk, model.identity))
             for chunk in chunks
         ]
         self._vectors = _vector_matrix(chunks, model.dimension)
+        # The same records by id, for fetching footnotes and parents.
+        self._chunks_by_id = _index_by_id(self._rows)
+        self._parents_by_id = _index_by_id(
+            StoredRecord(parent.id, parent.text, parent_metadata(parent))
+            for parent in parents
+        )
+
+    def read(self) -> AbstractContextManager[None]:
+        """Return a block for a query's reads, which needs nothing here.
+
+        Nothing writes to an in-memory store while a query runs, so every read
+        already sees the same chunks.
+        """
+        return nullcontext()
 
     def embedding_model(self) -> str | None:
         """Return the model the chunks were embedded with, None when empty."""
@@ -354,6 +452,71 @@ class MemoryStore:
             )
             for i in nearest
         ]
+
+    def get(self, ids: Sequence[str]) -> list[StoredRecord]:
+        """Return the chunks with these ids, such as a row's footnotes.
+
+        Args:
+            ids: Chunk ids, such as a row's `footnote_ids`.
+
+        Returns:
+            The chunks in the order of ids, each once, unknown ids skipped.
+        """
+        fetched: list[StoredRecord] = []
+        # dict.fromkeys drops repeated ids and keeps the first position.
+        for chunk_id in dict.fromkeys(ids):
+            record = self._chunks_by_id.get(chunk_id)
+            if record is not None:
+                fetched.append(_detached(record))
+        return fetched
+
+    def get_parent(self, parent_id: str) -> StoredRecord | None:
+        """Return a table parent, such as the whole table of a matched row.
+
+        Args:
+            parent_id: A row's `parent_id`, such as
+                "impervia-spec-sheet-pros.pdf::p2::table::0".
+
+        Returns:
+            The parent with its `source` and `page`, None for an unknown id.
+        """
+        record = self._parents_by_id.get(parent_id)
+        return None if record is None else _detached(record)
+
+
+def _index_by_id(records: Iterable[StoredRecord]) -> dict[str, StoredRecord]:
+    """Index records by id, refusing a repeated id.
+
+    Ids are the primary key, so two records with one id are a chunking bug
+    that an upsert would hide by keeping the last one.
+
+    Args:
+        records: Chunks or parents.
+
+    Returns:
+        Each record under its id.
+
+    Raises:
+        ValueError: If an id appears twice.
+    """
+    by_id: dict[str, StoredRecord] = {}
+    for record in records:
+        if record.id in by_id:
+            raise ValueError(f"id {record.id} appears twice")
+        by_id[record.id] = record
+    return by_id
+
+
+def _detached(record: StoredRecord) -> StoredRecord:
+    """Copy a record's metadata, so a caller cannot change the store's copy.
+
+    Args:
+        record: A record held by the store.
+
+    Returns:
+        An equal record with its own metadata dict.
+    """
+    return StoredRecord(record.id, record.text, dict(record.metadata))
 
 
 def _holds_any(text: str, strings: Sequence[str]) -> bool:
