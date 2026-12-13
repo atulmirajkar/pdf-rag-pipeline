@@ -1,4 +1,4 @@
-"""Tests for the ingest command line, which for now prints its chunks.
+"""Tests for the ingest command line that need no database.
 
 Small docs folders hold markdown files modeled on the answer key, so these run
 without converting a PDF; one slow test runs on `docs/`.
@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fakes import FakeEmbedder
 
 import ingest
 
@@ -116,10 +117,33 @@ def test_failed_file_is_skipped_and_the_run_exits_1(
     assert "failed: bad.md" in err
 
 
-def test_dump_flag_is_required_until_ingest_embeds(tmp_path: Path) -> None:
+@pytest.mark.parametrize("write_flag", [["--table", "chunks_e5_small"], ["--rebuild"]])
+def test_dump_with_a_write_flag_is_a_usage_error(
+    tmp_path: Path, write_flag: list[str]
+) -> None:
     with pytest.raises(SystemExit) as exit_info:
-        ingest.main(["--docs", str(tmp_path)])
+        ingest.main(["--docs", str(tmp_path), "--dump-chunks", *write_flag])
     assert exit_info.value.code == 2
+
+
+def test_unreachable_postgres_is_one_line_and_exits_1(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ingest, "get_embedder", lambda name: FakeEmbedder(window=510))
+    # Port 1 refuses at once, so no Postgres is needed to reach this message.
+    monkeypatch.setattr(
+        ingest, "DATABASE_URL", "postgresql://postgres@localhost:1/screen"
+    )
+    docs = write_docs(tmp_path, {"warranty.md": WARRANTY})
+
+    assert ingest.main(["--docs", str(docs)]) == 1
+
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert "docker compose up -d --wait" in err
+    assert "Traceback" not in err
 
 
 def test_missing_docs_folder_is_a_usage_error(tmp_path: Path) -> None:
