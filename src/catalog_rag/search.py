@@ -9,13 +9,14 @@ rows that contain them.
 
 import logging
 import re
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from catalog_rag.chunking import context_prefix
 from catalog_rag.rerank import Reranker
-from catalog_rag.store import SearchResult, Store
+from catalog_rag.store import SearchResult, Store, StoredRecord
 
 logger = logging.getLogger(__name__)
 
@@ -292,3 +293,114 @@ def gate(
         if any(holds_identifier(result.candidate.text, i) for i in identifiers):
             return GateDecision(True, "identifier", best)
     return GateDecision(False, "below threshold", best)
+
+
+# What an expansion holds: a footnote chunk, or a whole table.
+type ExpansionKind = Literal["footnote", "table"]
+
+
+@dataclass(frozen=True, slots=True)
+class Expansion:
+    """A footnote or a table shown under the result that needs it.
+
+    Attributes:
+        id: Such as "impervia-spec-sheet-pros.pdf::p3::footnote::1".
+        source: The file it comes from, cited with page.
+        page: Its own page, often not the result's: the Impervia 73x claim
+            on page 1 rests on footnote 2 on page 3.
+        kind: "footnote" or "table".
+        text: The footnote's text, or the whole table as markdown.
+    """
+
+    id: str
+    source: str
+    page: int
+    kind: ExpansionKind
+    text: str
+
+
+def expand(results: Sequence[Reranked], store: Store) -> list[tuple[Expansion, ...]]:
+    """Fetch the footnotes and tables the shown results need.
+
+    Step 1: one fetch for the footnotes every result links; for Q4 the 73x
+    claim brings footnote 2, "... using ASTM D256, Method C".
+    Step 2: one fetch per table that two or more results are rows of; one
+    row alone stands for itself, its header labels are in its text.
+    Step 3: each result gets its footnotes in its own link order, and the
+    table if it is the table's first row among the results.
+    A footnote linked by two results is attached under each, so each result
+    is complete on its own, and a footnote that is itself a result is not
+    repeated.
+    Expansions take no result slot and are not reranked.
+    An id the store does not return, possible only if the store changed
+    under its links, is logged with the results that linked it and skipped.
+
+    Args:
+        results: The shown results, best first, from `rerank` and `gate`.
+        store: The store, inside the same `read()` block as the search, so
+            the links and their targets come from one ingest.
+
+    Returns:
+        One tuple of expansions per result, in result order, empty when it
+        needs none.
+    """
+    shown: set[str] = {r.candidate.id for r in results}
+    # Step 1: each result's own links once, in link order, since a body chunk
+    # lists a footnote once per marker; then every link once for one store
+    # call, since Q4's claim and comparison both link footnote 2.
+    links: list[list[str]] = [
+        list(dict.fromkeys(r.candidate.metadata["footnote_ids"])) for r in results
+    ]
+    merged_links: list[str] = list(
+        dict.fromkeys(footnote_id for ids in links for footnote_id in ids)
+    )
+    fetched = store.get(merged_links) if merged_links else []
+    footnotes: dict[str, Expansion] = {
+        record.id: _expansion(record, "footnote") for record in fetched
+    }
+    for footnote_id in merged_links:
+        if footnote_id not in footnotes:
+            linking = [
+                r.candidate.id
+                for r, ids in zip(results, links, strict=True)
+                if footnote_id in ids
+            ]
+            logger.warning(
+                "footnote %s linked by %s is not in the store, skipped",
+                footnote_id,
+                ", ".join(linking),
+            )
+
+    # Step 2: each table with two or more rows among the results, keyed to
+    # its first row, which is the result it is shown under.
+    rows_per_table = Counter(r.candidate.metadata["parent_id"] for r in results)
+    first_rows: dict[str, str] = {}
+    for r in results:
+        parent_id = r.candidate.metadata["parent_id"]
+        if parent_id is not None and rows_per_table[parent_id] >= 2:
+            first_rows.setdefault(parent_id, r.candidate.id)
+    tables: dict[str, Expansion] = {}
+    for parent_id, first_row in first_rows.items():
+        parent = store.get_parent(parent_id)
+        if parent is None:
+            logger.warning(
+                "table %s of %s is not in the store, skipped", parent_id, first_row
+            )
+            continue
+        tables[first_row] = _expansion(parent, "table")
+
+    # Step 3: each result's own footnotes, then the table it is the first
+    # row of; a footnote shown as a result keeps its own rank instead.
+    expanded: list[tuple[Expansion, ...]] = []
+    for r, ids in zip(results, links, strict=True):
+        under = [footnotes[i] for i in ids if i in footnotes and i not in shown]
+        if r.candidate.id in tables:
+            under.append(tables[r.candidate.id])
+        expanded.append(tuple(under))
+    return expanded
+
+
+def _expansion(record: StoredRecord, kind: ExpansionKind) -> Expansion:
+    return Expansion(
+        record.id, record.metadata["source"], record.metadata["page"], kind, record.text
+    )
