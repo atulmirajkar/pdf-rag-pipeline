@@ -252,7 +252,7 @@ def link_footnotes(markdown_by_page: Mapping[int, str]) -> dict[int, PageWithFoo
 
     # Step 2: resolve targets across the document before keeping or indexing
     # any candidate footnote.
-    targets = _find_targets(lines, found)
+    targets: dict[_LinePosition, _LineTargets] = _find_targets(lines, found)
     # Step 3: keep every superscript footnote, and a plain one only when a
     # marker links to it, so a drawing label such as `4 9/16"` stays body text.
     # For Impervia all 19 footnotes are superscript and kept. On ProDealer p15
@@ -312,8 +312,24 @@ def _find_targets(
     """Resolve markers against the footnotes found on all pages.
 
     Returns:
-        Marker targets by page and line, with entries only for lines that
-        contain reference markers. An unmatched marker maps to None.
+        A map keyed by (page number, zero-based line index) of each line
+        with reference markers. Its inner keys are the printed marker numbers.
+        Each value is (destination page number, Footnote), or None if the
+        marker has no match. A number repeated on the same line has one entry.
+
+    Example:
+        >>> lines = {
+        ...     1: ["Sizes", "Claim<sup>2, 9</sup>"],
+        ...     3: ["<sup>2</sup> Impact testing."],
+        ... }
+        >>> found = {1: (), 3: find_footnotes(lines[3][0])}
+        >>> targets = _find_targets(lines, found)
+        >>> list(targets)
+        [(1, 1)]
+        >>> targets[1, 1][2]
+        (3, Footnote(number=2, text='Impact testing.', line=0, plain=False))
+        >>> targets[1, 1][9] is None
+        True
     """
     targets: dict[_LinePosition, _LineTargets] = {}
     for page, page_lines in lines.items():
