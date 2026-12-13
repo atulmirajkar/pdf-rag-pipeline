@@ -1,12 +1,15 @@
 """Unit tests for the store names, errors and messages, no database needed."""
 
 import pytest
+from store_records import FOOTNOTE_8_ID, VENT_CASEMENT_ID, Row
 
 from catalog_rag.store import (
     DEFAULT_TABLE,
     StoreMismatchError,
     StoreModel,
     StoreTables,
+    check_unique_ids,
+    check_vectors,
     empty_store_message,
     mismatch_message,
     store_tables,
@@ -110,3 +113,25 @@ def test_store_mismatch_error_carries_the_message() -> None:
         raise StoreMismatchError(message)
 
     assert str(caught.value) == message
+
+
+def test_check_unique_ids_passes_distinct_ids() -> None:
+    check_unique_ids([VENT_CASEMENT_ID, FOOTNOTE_8_ID])
+
+
+def test_check_unique_ids_names_a_repeated_id() -> None:
+    with pytest.raises(ValueError) as caught:
+        check_unique_ids([VENT_CASEMENT_ID, FOOTNOTE_8_ID, VENT_CASEMENT_ID])
+
+    assert str(caught.value) == f"id {VENT_CASEMENT_ID} appears twice"
+
+
+def test_check_vectors_passes_vectors_of_the_dimension() -> None:
+    check_vectors([Row("a", "", [0.6, 0.8, 0.0]), Row("b", "", [1.0, 0.0, 0.0])], 3)
+
+
+def test_check_vectors_names_the_chunk_with_another_length() -> None:
+    with pytest.raises(StoreMismatchError) as caught:
+        check_vectors([Row("a", "", [1.0, 0.0, 0.0]), Row("b", "", [1.0, 0.0])], 3)
+
+    assert str(caught.value) == "chunk b has 2 values, the store holds 3"

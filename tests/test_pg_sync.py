@@ -3,11 +3,13 @@
 import time
 from typing import Any
 
+import psycopg
 import pytest
 from psycopg import sql
 from store_records import (
     BGE_SMALL,
     DOUBLE_HUNG_ID,
+    E5_SMALL,
     FOOTNOTE_8_ID,
     PARENT_ID,
     PARENT_TEXT,
@@ -26,7 +28,7 @@ from catalog_rag.pg_store import (
     connect,
     read_state,
 )
-from catalog_rag.store import StoreTables
+from catalog_rag.store import StoreMismatchError, StoreModel, StoreTables
 from catalog_rag.tables import TableParent
 
 pytestmark = pytest.mark.integration
@@ -274,3 +276,126 @@ def test_a_stale_row_without_a_source_is_removed_when_a_source_failed(
 
     assert stored_rows(pg_url, pg_tables.chunks) == []
     assert report.chunks_deleted == 3
+
+
+# e5-small with 4-value test vectors, so it differs from BGE_SMALL in
+# dimension as e5-base (768) differs from bge-small (384).
+E5_FOUR = StoreModel(E5_SMALL.identity, 4)
+
+
+def four_value_rows() -> list[Row]:
+    return [
+        Row(row.id, row.text, [*row.embedding, 0.0], dict(row.metadata))
+        for row in rows()
+    ]
+
+
+def test_another_model_of_the_same_dimension_changes_no_row(
+    pg_url: str, pg_tables: StoreTables
+) -> None:
+    store = PgStore(pg_url, pg_tables.chunks)
+    store.sync(rows(), [table()], BGE_SMALL)
+    before = stored_rows(pg_url, pg_tables.chunks)
+
+    with pytest.raises(StoreMismatchError, match="--rebuild"):
+        store.sync(rows()[:1], [], E5_SMALL)
+
+    assert stored_rows(pg_url, pg_tables.chunks) == before
+    assert len(stored_parents(pg_url, pg_tables.parents)) == 1
+
+
+def test_another_dimension_is_a_mismatch_not_a_database_error(
+    pg_url: str, pg_tables: StoreTables
+) -> None:
+    store = PgStore(pg_url, pg_tables.chunks)
+    store.sync(rows(), [table()], BGE_SMALL)
+    before = stored_rows(pg_url, pg_tables.chunks)
+
+    with pytest.raises(StoreMismatchError, match=r"vector\(3\).*vector\(4\)"):
+        store.sync(four_value_rows(), [table()], E5_FOUR)
+
+    assert stored_rows(pg_url, pg_tables.chunks) == before
+
+
+def test_a_vector_of_another_length_fails_before_taking_the_lock(
+    pg_url: str, pg_tables: StoreTables
+) -> None:
+    store = PgStore(pg_url, pg_tables.chunks, lock_timeout_seconds=1)
+    wrong = [*rows(), Row("x.pdf::p1::body::0", "x", [1.0, 0.0], {})]
+    with connect(pg_url) as other_ingest:
+        # Were the check inside the transaction, this would be StoreBusyError.
+        other_ingest.execute(
+            "SELECT pg_advisory_xact_lock(hashtext(%s))", (pg_tables.chunks,)
+        )
+
+        with pytest.raises(
+            StoreMismatchError, match=r"^chunk x\.pdf::p1::body::0 has 2"
+        ):
+            store.sync(wrong, [], BGE_SMALL)
+
+
+@pytest.mark.parametrize("repeated", ["chunk", "parent"])
+def test_a_repeated_id_fails_before_taking_the_lock(
+    pg_url: str, pg_tables: StoreTables, repeated: str
+) -> None:
+    store = PgStore(pg_url, pg_tables.chunks, lock_timeout_seconds=1)
+    chunks = [*rows(), rows()[0]] if repeated == "chunk" else rows()
+    parents = [table(), table()] if repeated == "parent" else [table()]
+    with connect(pg_url) as other_ingest:
+        other_ingest.execute(
+            "SELECT pg_advisory_xact_lock(hashtext(%s))", (pg_tables.chunks,)
+        )
+
+        with pytest.raises(ValueError, match="appears twice"):
+            store.sync(chunks, parents, BGE_SMALL)
+
+
+def test_rebuild_recreates_the_store_for_another_model(
+    pg_url: str, pg_tables: StoreTables
+) -> None:
+    store = PgStore(pg_url, pg_tables.chunks)
+    store.sync(rows(), [table()], BGE_SMALL)
+    smaller = four_value_rows()[:2]
+
+    report = store.sync(smaller, [], E5_FOUR, rebuild=True)
+
+    with connect(pg_url) as conn:
+        assert read_state(conn, pg_tables) == StoreState(4, E5_SMALL.identity)
+    assert [row[0] for row in stored_rows(pg_url, pg_tables.chunks)] == sorted(
+        row.id for row in smaller
+    )
+    assert stored_parents(pg_url, pg_tables.parents) == []
+    assert report == SyncReport(
+        chunks_written=2,
+        parents_written=0,
+        chunks_deleted=0,
+        parents_deleted=0,
+        model=E5_FOUR,
+    )
+
+
+def nul_text_rows() -> list[Row]:
+    # psycopg refuses a NUL character in a text value when it reaches that
+    # row, after the earlier rows were sent, so the first row is rewritten
+    # inside the transaction before the write fails.
+    first, *middle, last = rows()
+    return [
+        Row(first.id, "rewritten", first.embedding, {}),
+        *middle,
+        Row(last.id, "bad \x00 text", last.embedding, {}),
+    ]
+
+
+@pytest.mark.parametrize("rebuild", [False, True])
+def test_a_failure_during_the_write_leaves_the_previous_content(
+    pg_url: str, pg_tables: StoreTables, rebuild: bool
+) -> None:
+    store = PgStore(pg_url, pg_tables.chunks)
+    store.sync(rows(), [table()], BGE_SMALL)
+    before = stored_rows(pg_url, pg_tables.chunks)
+
+    with pytest.raises(psycopg.DataError):
+        store.sync(nul_text_rows(), [], BGE_SMALL, rebuild=rebuild)
+
+    assert stored_rows(pg_url, pg_tables.chunks) == before
+    assert len(stored_parents(pg_url, pg_tables.parents)) == 1

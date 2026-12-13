@@ -349,8 +349,10 @@ class MemoryStore:
         # The same records by id, for fetching footnotes and parents.
         self._chunks_by_id = _index_by_id(self._rows)
         self._parents_by_id = _index_by_id(
-            StoredRecord(parent.id, parent.text, parent_metadata(parent))
-            for parent in parents
+            [
+                StoredRecord(parent.id, parent.text, parent_metadata(parent))
+                for parent in parents
+            ]
         )
 
     def read(self) -> AbstractContextManager[None]:
@@ -460,11 +462,52 @@ class MemoryStore:
         return None if record is None else _detached(record)
 
 
-def _index_by_id(records: Iterable[StoredRecord]) -> dict[str, StoredRecord]:
-    """Index records by id, refusing a repeated id.
+def check_unique_ids(ids: Iterable[str]) -> None:
+    """Refuse an ingest in which two chunks or two parents share an id.
 
     Ids are the primary key, so two records with one id are a chunking bug
     that an upsert would hide by keeping the last one.
+
+    Args:
+        ids: The ids of the chunks, or of the parents, of one ingest.
+
+    Raises:
+        ValueError: If an id appears twice, naming it.
+
+    Example:
+        >>> check_unique_ids(["a.pdf::p1::body::0", "a.pdf::p1::body::0"])
+        Traceback (most recent call last):
+        ...
+        ValueError: id a.pdf::p1::body::0 appears twice
+    """
+    seen: set[str] = set()
+    for record_id in ids:
+        if record_id in seen:
+            raise ValueError(f"id {record_id} appears twice")
+        seen.add(record_id)
+
+
+def check_vectors(chunks: Iterable[StoredChunk], dimension: int) -> None:
+    """Refuse a chunk whose vector has another number of values than the model.
+
+    Args:
+        chunks: The chunks of one ingest.
+        dimension: The values every vector must have, 384 for bge-small.
+
+    Raises:
+        StoreMismatchError: If a vector has another number of values, naming
+            the chunk.
+    """
+    for chunk in chunks:
+        if len(chunk.embedding) != dimension:
+            raise StoreMismatchError(
+                f"chunk {chunk.id} has {len(chunk.embedding)} values, "
+                f"the store holds {dimension}"
+            )
+
+
+def _index_by_id(records: Sequence[StoredRecord]) -> dict[str, StoredRecord]:
+    """Index records by id, refusing a repeated id.
 
     Args:
         records: Chunks or parents.
@@ -475,12 +518,8 @@ def _index_by_id(records: Iterable[StoredRecord]) -> dict[str, StoredRecord]:
     Raises:
         ValueError: If an id appears twice.
     """
-    by_id: dict[str, StoredRecord] = {}
-    for record in records:
-        if record.id in by_id:
-            raise ValueError(f"id {record.id} appears twice")
-        by_id[record.id] = record
-    return by_id
+    check_unique_ids(record.id for record in records)
+    return {record.id: record for record in records}
 
 
 def _detached(record: StoredRecord) -> StoredRecord:
@@ -539,11 +578,6 @@ def _vector_matrix(
         >>> _vector_matrix([SimpleNamespace(id="a", embedding=[0.6, 0.8])], 2)
         array([[0.6, 0.8]])
     """
-    for chunk in chunks:
-        if len(chunk.embedding) != dimension:
-            raise StoreMismatchError(
-                f"chunk {chunk.id} has {len(chunk.embedding)} values, "
-                f"the store holds {dimension}"
-            )
+    check_vectors(chunks, dimension)
     matrix = np.array([chunk.embedding for chunk in chunks], dtype=np.float64)
     return matrix.reshape(len(chunks), dimension)

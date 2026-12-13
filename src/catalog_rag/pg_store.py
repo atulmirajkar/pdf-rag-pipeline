@@ -19,6 +19,8 @@ from catalog_rag.store import (
     StoreMismatchError,
     StoreModel,
     StoreTables,
+    check_unique_ids,
+    check_vectors,
     empty_store_message,
     mismatch_message,
     parent_metadata,
@@ -107,6 +109,7 @@ class PgStore:
         parents: Sequence[TableParent],
         model: StoreModel,
         failed_sources: Set[str] = frozenset(),
+        rebuild: bool = False,
     ) -> SyncReport:
         """Write one ingest into the store, in one transaction.
 
@@ -121,19 +124,28 @@ class PgStore:
             model: The model that embedded the chunks.
             failed_sources: Sources, relative to the docs root, that failed to
                 convert in this ingest, such as "dealer-a/spec.pdf".
+            rebuild: Drop the store first and create it for this model, such
+                as after switching from bge-small to e5-base. The failed
+                sources' rows go with it, since they hold the old model.
 
         Returns:
             What was written.
 
         Raises:
-            StoreMismatchError: If the store holds another model or dimension,
-                or a chunk names another model.
+            StoreMismatchError: If the store holds another model or dimension
+                and rebuild is False, a chunk names another model, or a
+                chunk's vector has another number of values than the model.
+            ValueError: If two chunks or two parents share an id.
             StoreBusyError: If another ingest of this store holds it longer
                 than the lock timeout.
             StoreUnavailableError: If Postgres cannot be reached.
         """
-        # Step 1: build every row before connecting, so a chunk that names
-        # another model fails before any lock is taken.
+        # Step 1: check and build every row before connecting, so a bad
+        # ingest, such as a 768-value vector in a bge-small run or a repeated
+        # id, fails before any lock is taken.
+        check_unique_ids(chunk.id for chunk in chunks)
+        check_unique_ids(parent.id for parent in parents)
+        check_vectors(chunks, model.dimension)
         chunk_rows = [
             (
                 chunk.id,
@@ -154,8 +166,12 @@ class PgStore:
             # Step 3: compare the store with this run's model before creating
             # or writing anything in it, so bge-small rows never meet
             # e5-small vectors. The vector type must exist to read the store.
+            # A rebuild drops the store first, inside this transaction, so a
+            # failed rebuild leaves the old tables.
             conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
             register_vector(conn)
+            if rebuild:
+                drop_store(conn, self._tables)
             check_write(self._tables.chunks, read_state(conn, self._tables), model)
             # Step 4: create the tables of a new store, such as chunks_e5_small.
             _create_tables(conn, self._tables, model.dimension)
