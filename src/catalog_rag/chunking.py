@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 from catalog_rag.convert import ID_SEPARATOR
 from catalog_rag.sections import Section
-from catalog_rag.tokens import TokenCounter, chunk_limits
+from catalog_rag.tokens import ChunkLimits, TokenCounter, chunk_limits
 
 ChunkKind = Literal["body", "table_row", "footnote", "table"]
 
@@ -165,32 +165,44 @@ def body_chunks(
     """
     limits = chunk_limits(counter)
 
-    # Step 1: a section under min_tokens merges with the next one while the
-    # merged units still fit max_tokens, and the merge continues while it is
-    # short. Defender p2: 25 tokens before the first heading, `Grilles` without
-    # body and `Window Hardware` merge into 60 tokens.
-    merged: list[tuple[list[str], list[str]]] = []
-    for section in sections:
-        headings: list[str] = [section.heading] if section.heading else []
-        units: list[str] = list(section.units)
-        if merged:
-            before_headings, before_units = merged[-1]
-            short = _count(before_units, counter) < limits.min_tokens
-            fits = _count(before_units + units, counter) <= limits.max_tokens
-            if short and fits:
-                merged[-1] = (before_headings + headings, before_units + units)
-                continue
-        merged.append((headings, units))
-
-    # Step 2: each merged section becomes one chunk, or several cut between
-    # units when it is over max_tokens, such as the 19 links under
-    # `Supporting documents for this product:` in the 250 Series fixed manual.
     chunks: list[BodyChunk] = []
-    for headings, units in merged:
-        heading = _HEADING_SEPARATOR.join(headings) or None
-        pieces = _split_units(units, counter, limits.max_tokens, limits.target_tokens)
+    for section in _merge_short_sections(sections, counter, limits):
+        heading = _HEADING_SEPARATOR.join(section.headings) or None
+        pieces = _split_units(
+            section.units, counter, limits.max_tokens, limits.target_tokens
+        )
         chunks.extend(BodyChunk(section=heading, text=piece) for piece in pieces)
     return tuple(chunks)
+
+
+@dataclass(frozen=True, slots=True)
+class _MergedSection:
+    """Headings and body units kept together for chunking."""
+
+    headings: tuple[str, ...]
+    units: tuple[str, ...]
+
+
+def _merge_short_sections(
+    sections: Iterable[Section], counter: TokenCounter, limits: ChunkLimits
+) -> list[_MergedSection]:
+    """Merge short sections forward when their combined units fit the maximum.
+
+    Returns:
+        Merged and unmerged sections in page order. Each keeps its headings and
+        units so the caller can build the embedding prefix and split the text.
+    """
+    merged: list[_MergedSection] = []
+    for section in sections:
+        headings = (section.heading,) if section.heading else ()
+        if merged and _count(merged[-1].units, counter) < limits.min_tokens:
+            previous = merged[-1]
+            units = previous.units + section.units
+            if _count(units, counter) <= limits.max_tokens:
+                merged[-1] = _MergedSection(previous.headings + headings, units)
+                continue
+        merged.append(_MergedSection(headings, section.units))
+    return merged
 
 
 def _count(units: Sequence[str], counter: TokenCounter) -> int:

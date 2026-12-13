@@ -197,6 +197,34 @@ def test_short_sections_merge_forward_under_their_combined_headings() -> None:
     )
 
 
+def test_section_at_minimum_skips_counting_the_merge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first, second = words(7, "a"), words(8, "b")
+    sections = [Section("Colors", (first,), ()), Section("Glass", (second,), ())]
+    counted: list[str] = []
+
+    def count(text: str) -> int:
+        counted.append(text)
+        return SMALL.count_tokens(text)
+
+    counter = FakeEmbedder(window=120)
+    monkeypatch.setattr(counter, "count_tokens", count)
+    assert body_chunks(sections, counter) == (
+        BodyChunk("Colors", first),
+        BodyChunk("Glass", second),
+    )
+    assert f"{first}\n\n{second}" not in counted
+
+
+def test_short_section_merges_when_it_exactly_fits_the_maximum() -> None:
+    first, second = words(6, "a"), words(14, "b")
+    sections = [Section("Colors", (first,), ()), Section("Glass", (second,), ())]
+    assert body_chunks(sections, SMALL) == (
+        BodyChunk("Colors / Glass", f"{first}\n\n{second}"),
+    )
+
+
 def test_short_section_stays_apart_when_the_merge_would_be_over_max() -> None:
     sections = [
         Section(heading="Colors", units=(words(6),), tables=()),
