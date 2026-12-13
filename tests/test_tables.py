@@ -187,9 +187,13 @@ def test_parent_holds_the_section_heading_and_the_table() -> None:
         block, "Product Specifications", impervia_place(), BGE_SMALL
     )
     assert records is not None
+    # The parent keeps its file and page, so a storage sync that keeps a
+    # failed file's rows can keep its parents too, matched by source.
     assert records.parent == TableParent(
         id=f"{IMPERVIA}::p2::table::0",
         text=f"## Product Specifications\n\n{block}",
+        source=IMPERVIA,
+        page=2,
     )
 
 

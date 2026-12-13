@@ -307,10 +307,15 @@ class TableParent:
         id: Such as "impervia-spec-sheet-pros.pdf::p2::table::0".
         text: The section heading, when there is one, then the table markdown
             with link tokens removed.
+        source: Path relative to the docs root, with extension, so a storage
+            sync that keeps a failed file's rows keeps its parents too.
+        page: 1-based page number, named as in chunk metadata.
     """
 
     id: str
     text: str
+    source: str
+    page: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -419,7 +424,13 @@ def table_records(
     table_text = read_footnote_links(block).text
     parent_text = f"## {section}\n\n{table_text}" if section else table_text
     return TableRecords(
-        parent=TableParent(id=parent_id, text=parent_text), rows=tuple(rows)
+        parent=TableParent(
+            id=parent_id,
+            text=parent_text,
+            source=place.source,
+            page=place.page_number,
+        ),
+        rows=tuple(rows),
     )
 
 
