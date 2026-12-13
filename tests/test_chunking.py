@@ -4,8 +4,19 @@ from collections.abc import Mapping
 from typing import Any
 
 import pytest
+from fakes import FakeTokenCounter
+from snapshots import linked_body
 
-from catalog_rag.chunking import ChunkKind, chunk_id, context_prefix
+from catalog_rag.chunking import (
+    BodyChunk,
+    ChunkKind,
+    body_chunks,
+    chunk_id,
+    context_prefix,
+)
+from catalog_rag.sections import Section, split_sections
+
+DEFENDER = "defender-series-vinyl-windows-spec-sheet.pdf"
 
 
 @pytest.mark.parametrize(
@@ -146,3 +157,105 @@ def test_context_prefix_rejects_wrong_value_types(
 def test_context_prefix_rejects_page_below_one() -> None:
     with pytest.raises(ValueError, match="page"):
         context_prefix({"source": "spec.pdf", "page": 0})
+
+
+# Whitespace tokens with max_tokens 20, target_tokens 15 and min_tokens 7, so
+# every count in these tests can be checked by eye.
+SMALL = FakeTokenCounter(max_input_tokens=120)
+# bge-small's text budget: max_tokens 410, target_tokens 307, min_tokens 40.
+BGE_SMALL = FakeTokenCounter(max_input_tokens=510)
+
+
+def words(count: int, word: str = "word") -> str:
+    """A unit of count whitespace tokens."""
+    return " ".join([word] * count)
+
+
+def test_section_that_fits_is_one_chunk_of_its_units() -> None:
+    section = Section(heading="Glass", units=(words(4), words(5)), tables=())
+    assert body_chunks([section], SMALL) == (
+        BodyChunk(section="Glass", text=f"{words(4)}\n\n{words(5)}"),
+    )
+
+
+def test_short_sections_merge_forward_under_their_combined_headings() -> None:
+    sections = [
+        # A heading without body, as Defender p2 `## Grilles`.
+        Section(heading="Grilles", units=(), tables=()),
+        Section(heading="Window Hardware", units=(words(3),), tables=()),
+        Section(heading="Colors", units=(words(6),), tables=()),
+        # The merged chunk reached min_tokens, so this one starts a new chunk.
+        Section(heading="Glass", units=(words(2),), tables=()),
+    ]
+    assert body_chunks(sections, SMALL) == (
+        BodyChunk(
+            section="Grilles / Window Hardware / Colors",
+            text=f"{words(3)}\n\n{words(6)}",
+        ),
+        # A page's last section stays short when nothing follows it.
+        BodyChunk(section="Glass", text=words(2)),
+    )
+
+
+def test_short_section_stays_apart_when_the_merge_would_be_over_max() -> None:
+    sections = [
+        Section(heading="Colors", units=(words(6),), tables=()),
+        Section(heading="Glass", units=(words(8), words(7)), tables=()),
+    ]
+    chunks = body_chunks(sections, SMALL)
+    assert [chunk.section for chunk in chunks] == ["Colors", "Glass"]
+
+
+def test_body_before_the_first_heading_has_no_section() -> None:
+    sections = [Section(heading=None, units=(words(9),), tables=())]
+    assert body_chunks(sections, SMALL) == (BodyChunk(section=None, text=words(9)),)
+
+
+def test_oversize_section_splits_between_units_up_to_the_target() -> None:
+    units = (words(6, "a"), words(6, "b"), words(6, "c"), words(6, "d"))
+    section = Section(heading="Supporting documents", units=units, tables=())
+    chunks = body_chunks([section], SMALL)
+    # 24 tokens is over 20; units pack up to 15, nothing is repeated.
+    assert chunks == (
+        BodyChunk(section="Supporting documents", text=f"{units[0]}\n\n{units[1]}"),
+        BodyChunk(section="Supporting documents", text=f"{units[2]}\n\n{units[3]}"),
+    )
+
+
+def test_unit_over_target_but_within_max_is_a_piece_of_its_own() -> None:
+    units = (words(4, "a"), words(17, "b"), words(4, "c"))
+    chunks = body_chunks([Section(heading="Warranty", units=units, tables=())], SMALL)
+    assert [chunk.text for chunk in chunks] == list(units)
+
+
+def test_unit_over_max_raises() -> None:
+    section = Section(heading="Warranty", units=(words(21),), tables=())
+    with pytest.raises(ValueError, match=r"^unit 'word word .* is over 20 tokens$"):
+        body_chunks([section], SMALL)
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        # A heading without body at the end of a page, 250 Series fixed p13
+        # `## GLAZING OPTIONS`, has no text to embed.
+        Section(heading="GLAZING OPTIONS", units=(), tables=()),
+        # A page that holds only a table has no body text.
+        Section(heading=None, units=(), tables=("| Style | Width |",)),
+    ],
+)
+def test_section_without_units_gives_no_chunk(section: Section) -> None:
+    assert body_chunks([section], SMALL) == ()
+
+
+def test_defender_page_2_merges_its_short_sections() -> None:
+    chunks = body_chunks(split_sections(linked_body(DEFENDER, 2)), BGE_SMALL)
+    first = chunks[0]
+    # 25 tokens before the first heading, then `Grilles` without body, then
+    # `Window Hardware`: 60 tokens, over min_tokens.
+    assert first.section == "Grilles / Window Hardware"
+    assert first.text.startswith('Window sizes available in 1/8" increments\n\n')
+    assert "Grilles are color-matched to the interior and exterior frame color." in (
+        first.text
+    )
+    assert all(chunk.text for chunk in chunks)

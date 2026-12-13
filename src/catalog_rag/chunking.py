@@ -1,17 +1,27 @@
 """Turning cleaned markdown pages into chunks."""
 
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any, Literal
 
 from catalog_rag.convert import ID_SEPARATOR
+from catalog_rag.sections import Section
+from catalog_rag.tokens import TokenCounter, chunk_limits
 
 ChunkKind = Literal["body", "table_row", "footnote", "table"]
 
 # File names separate words with hyphens and underscores, sometimes several in a
 # row, and the model reads the title better as plain words.
 _TITLE_SEPARATORS = re.compile(r"[-_]+")
+
+# Units of a body text stay separate paragraphs, as they were on the page.
+_UNIT_SEPARATOR = "\n\n"
+# Merged sections keep every heading in the context prefix. Measured over the
+# 358 merges of the answer key and the extra corpus: the longest prefix is 57
+# tokens, with six headings on the Vista hinged door manual p22.
+_HEADING_SEPARATOR = " / "
 
 
 def chunk_id(source: str, page: int, kind: ChunkKind, index: int) -> str:
@@ -103,3 +113,142 @@ def context_prefix(metadata: Mapping[str, Any]) -> str:
     if section:
         parts.append(section)
     return " | ".join(parts) + " | "
+
+
+@dataclass(frozen=True, slots=True)
+class BodyChunk:
+    """One chunk of body text and the section it is embedded under.
+
+    Attributes:
+        section: The heading, the headings of merged sections joined by " / ",
+            such as "Grilles / Window Hardware", or None for body text before a
+            page's first heading.
+        text: Units separated by blank lines, link tokens kept.
+    """
+
+    section: str | None
+    text: str
+
+
+def body_chunks(
+    sections: Iterable[Section], counter: TokenCounter
+) -> tuple[BodyChunk, ...]:
+    """Pack a page's sections into body chunks of the model's chunk sizes.
+
+    Args:
+        sections: The page's sections in reading order.
+        counter: The embedding model's token counter.
+
+    Returns:
+        The chunks in reading order; a section without units gives none.
+
+    Raises:
+        ValueError: If one unit alone is over max_tokens, so it could only be
+            cut inside a paragraph.
+
+    Example:
+        >>> from dataclasses import dataclass
+        >>> @dataclass
+        ... class WhitespaceTokenCounter:
+        ...     max_input_tokens: int = 510
+        ...     def count_tokens(self, text: str) -> int:
+        ...         return len(text.split())
+        >>> chunks = body_chunks(
+        ...     [
+        ...         Section("Grilles", (), ()),
+        ...         Section("Window Hardware", ("Grilles are color-matched.",), ()),
+        ...     ],
+        ...     WhitespaceTokenCounter(),
+        ... )
+        >>> [(chunk.section, chunk.text) for chunk in chunks]
+        [('Grilles / Window Hardware', 'Grilles are color-matched.')]
+    """
+    limits = chunk_limits(counter)
+
+    # Step 1: a section under min_tokens merges with the next one while the
+    # merged units still fit max_tokens, and the merge continues while it is
+    # short. Defender p2: 25 tokens before the first heading, `Grilles` without
+    # body and `Window Hardware` merge into 60 tokens.
+    merged: list[tuple[list[str], list[str]]] = []
+    for section in sections:
+        headings: list[str] = [section.heading] if section.heading else []
+        units: list[str] = list(section.units)
+        if merged:
+            before_headings, before_units = merged[-1]
+            short = _count(before_units, counter) < limits.min_tokens
+            fits = _count(before_units + units, counter) <= limits.max_tokens
+            if short and fits:
+                merged[-1] = (before_headings + headings, before_units + units)
+                continue
+        merged.append((headings, units))
+
+    # Step 2: each merged section becomes one chunk, or several cut between
+    # units when it is over max_tokens, such as the 19 links under
+    # `Supporting documents for this product:` in the 250 Series fixed manual.
+    chunks: list[BodyChunk] = []
+    for headings, units in merged:
+        heading = _HEADING_SEPARATOR.join(headings) or None
+        pieces = _split_units(units, counter, limits.max_tokens, limits.target_tokens)
+        chunks.extend(BodyChunk(section=heading, text=piece) for piece in pieces)
+    return tuple(chunks)
+
+
+def _count(units: Sequence[str], counter: TokenCounter) -> int:
+    return counter.count_tokens(_UNIT_SEPARATOR.join(units))
+
+
+def _split_units(
+    units: Sequence[str], counter: TokenCounter, max_tokens: int, target_tokens: int
+) -> list[str]:
+    """Cut a section's units into texts, between units, greedily up to the target.
+
+    No sentence is cut and nothing is repeated at a cut: measured over the
+    answer key and the extra corpus, no unit is over max_tokens with any of
+    the four candidate models, and the 16 sections over bge-small's
+    max_tokens are lists of links, drawing labels and warranty fine print.
+
+    Args:
+        units: The section's units.
+        counter: The embedding model's token counter.
+        max_tokens: The most tokens a text may have.
+        target_tokens: What the pieces of a cut section aim for.
+
+    Returns:
+        One text when the units fit max_tokens, none when there are no units,
+        otherwise the pieces in order.
+
+    Raises:
+        ValueError: If one unit alone is over max_tokens.
+
+    Example:
+        >>> from dataclasses import dataclass
+        >>> @dataclass
+        ... class WhitespaceTokenCounter:
+        ...     max_input_tokens: int = 120
+        ...     def count_tokens(self, text: str) -> int:
+        ...         return len(text.split())
+        >>> units = ["a " * 6, "b " * 6, "c " * 6, "d " * 6]
+        >>> pieces = _split_units(units, WhitespaceTokenCounter(), 20, 15)
+        >>> [len(piece.split()) for piece in pieces]
+        [12, 12]
+    """
+    # Step 1: a section that fits stays one text, as every answer-key section
+    # does with bge-small.
+    if not units:
+        return []
+    if _count(units, counter) <= max_tokens:
+        return [_UNIT_SEPARATOR.join(units)]
+
+    # Step 2: units join the current piece until the next one would take it
+    # over the target, then the piece is done and the next starts.
+    pieces: list[str] = []
+    group: list[str] = []
+    for unit in units:
+        if counter.count_tokens(unit) > max_tokens:
+            raise ValueError(f"unit {unit!r:.80} is over {max_tokens} tokens")
+        if group and _count([*group, unit], counter) > target_tokens:
+            pieces.append(_UNIT_SEPARATOR.join(group))
+            group = []
+        group.append(unit)
+    pieces.append(_UNIT_SEPARATOR.join(group))
+    return pieces

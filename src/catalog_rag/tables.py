@@ -211,11 +211,12 @@ def _split_row(
     Example:
         >>> from dataclasses import dataclass
         >>> @dataclass
-        ... class Words:
+        ... class WhitespaceTokenCounter:
         ...     max_input_tokens: int = 110
         ...     def count_tokens(self, text: str) -> int:
         ...         return len(text.split())
-        >>> _split_row("Vent Awning", ["Width: 20 in", "Height: 17 in"], Words(), 9)
+        >>> counter = WhitespaceTokenCounter()
+        >>> _split_row("Vent Awning", ["Width: 20 in", "Height: 17 in"], counter, 9)
         ['Vent Awning | Width: 20 in', 'Vent Awning | Height: 17 in']
     """
     # Step 1: a row that fits stays whole, as every answer-key row does with
@@ -350,7 +351,7 @@ def table_records(
     Example:
         >>> from dataclasses import dataclass
         >>> @dataclass
-        ... class Words:
+        ... class WhitespaceTokenCounter:
         ...     max_input_tokens: int = 510
         ...     def count_tokens(self, text: str) -> int:
         ...         return len(text.split())
@@ -359,7 +360,7 @@ def table_records(
         ...     '| Vent Casement | 37-1/2"<sup data-fn="3:7">8</sup> |',
         ...     "Product Specifications",
         ...     TablePlace("impervia-spec-sheet-pros.pdf", 2, 0, 2),
-        ...     Words(),
+        ...     WhitespaceTokenCounter(),
         ... )
         >>> row = records.rows[0]
         >>> row.id

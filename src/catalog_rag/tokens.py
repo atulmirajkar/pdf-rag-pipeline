@@ -19,8 +19,9 @@ CONTEXT_PREFIX_BUDGET = 100
 # Sections shorter than this merge with the next one, so a lone heading or a
 # one-line paragraph does not become a chunk of its own.
 MIN_TOKENS = 40
-# Share of the maximum a split aims for, so a piece that grows by an overlap
-# sentence still fits.
+# Share of the maximum that the pieces of a cut section aim for, so a long list
+# such as the 19 links under `Supporting documents for this product:` becomes
+# chunks of a usual size rather than pieces filled to the limit.
 TARGET_SHARE = 0.75
 
 
