@@ -4,6 +4,8 @@
 # Postgres with pgvector (--store postgres)
 psycopg[binary]==3.3.10
 pgvector==0.5.1
+# Vector math for the in-memory store
+numpy==2.5.5
 
 # PDF conversion and markdown parsing
 # Docling is the default converter, pymupdf4llm the comparison one.

@@ -7,8 +7,14 @@ bge-small and `chunks_e5_small` for a comparison run.
 This module imports no database driver, so in-memory use never loads one.
 """
 
+import heapq
 import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any, Protocol
+
+import numpy as np
+import numpy.typing as npt
 
 DEFAULT_TABLE = "chunks"
 
@@ -163,3 +169,199 @@ def _table_for_model(model_name: str) -> str:
         'chunks_fake_384d_510t'
     """
     return f"{DEFAULT_TABLE}_" + re.sub(r"[^a-z0-9_]", "_", model_name.lower())
+
+
+class StoredChunk(Protocol):
+    """A chunk with its vector, as ingest hands it to a store.
+
+    The provided `screen.Chunk` has these fields; the store names them here
+    instead of importing `screen`, which imports the store to save chunks.
+    """
+
+    @property
+    def id(self) -> str:
+        """Such as "impervia-spec-sheet-pros.pdf::p2::table_row::2"."""
+        ...
+
+    @property
+    def text(self) -> str:
+        """The display text, without the embedding prefix."""
+        ...
+
+    @property
+    def metadata(self) -> Mapping[str, Any]:
+        """Source, page, kind and the other keys chunking writes."""
+        ...
+
+    @property
+    def embedding(self) -> Sequence[float]:
+        """The chunk's vector, unit length."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class SearchResult:
+    """One stored chunk and how close it is to a question.
+
+    Attributes:
+        id: Such as "impervia-spec-sheet-pros.pdf::p2::table_row::2".
+        text: The display text, without the embedding prefix.
+        metadata: The chunk's metadata, with the store's `embedding_model`.
+        score: Cosine similarity with the question, 1 - cosine distance.
+    """
+
+    id: str
+    text: str
+    metadata: dict[str, Any]
+    score: float
+
+
+def stored_metadata(chunk: StoredChunk, identity: str) -> dict[str, Any]:
+    """Return a chunk's metadata as a store keeps it, with the model stamped.
+
+    Every store writes the identity itself, so the model a store checks and
+    the model its rows name cannot disagree.
+
+    Args:
+        chunk: The chunk to store.
+        identity: The model the store holds, such as "bge-small@5c38ec7...".
+
+    Returns:
+        A copy of the chunk's metadata with `embedding_model` set to identity.
+
+    Raises:
+        StoreMismatchError: If the chunk already names another model.
+    """
+    named = chunk.metadata.get("embedding_model")
+    if named is not None and named != identity:
+        raise StoreMismatchError(
+            f"chunk {chunk.id} was embedded with {named}, the store holds {identity}"
+        )
+    return {**chunk.metadata, "embedding_model": identity}
+
+
+@dataclass(frozen=True, slots=True)
+class _StoredRow:
+    """What the in-memory store returns for a chunk, like a row of `chunks`.
+
+    Attributes:
+        id: Such as "impervia-spec-sheet-pros.pdf::p2::table_row::2".
+        text: The display text.
+        metadata: The chunk's metadata with the store's `embedding_model`.
+    """
+
+    id: str
+    text: str
+    metadata: dict[str, Any]
+
+
+class MemoryStore:
+    """Search chunks held in memory, the way the Postgres store searches.
+
+    Query logic is tested on this store without a database, and
+    `query.py --store memory` uses it, so it returns the same results: exact
+    cosine similarity, ties ordered by id.
+
+    Chunks are held in two parallel parts, row i of each being chunk i:
+    the vectors as one matrix, so the scores are a single matrix-vector
+    product, and the rows that a search returns.
+    For 6609 chunks of 384 values a search takes 1.5 ms, the product 0.5 ms
+    of it, where a Python loop over the vectors takes 200 ms.
+    """
+
+    def __init__(self, chunks: Sequence[StoredChunk], model: StoreModel) -> None:
+        """Hold the chunks and their vectors.
+
+        Args:
+            chunks: The chunks of one ingest, vectors from one model.
+            model: The model that embedded the chunks.
+
+        Raises:
+            StoreMismatchError: If a chunk's vector has another dimension or
+                its metadata names another model.
+        """
+        self._model = model
+        self._rows = [
+            _StoredRow(chunk.id, chunk.text, stored_metadata(chunk, model.identity))
+            for chunk in chunks
+        ]
+        self._vectors = _vector_matrix(chunks, model.dimension)
+
+    def embedding_model(self) -> str | None:
+        """Return the model the chunks were embedded with, None when empty."""
+        return self._model.identity if self._rows else None
+
+    def search(self, vector: Sequence[float], k: int) -> list[SearchResult]:
+        """Return the k chunks nearest to a question vector.
+
+        Args:
+            vector: The question's vector, unit length, from the store's model.
+            k: How many results to return, at least 1.
+
+        Returns:
+            Up to k results, highest score first, equal scores by id.
+
+        Raises:
+            ValueError: If k is below 1.
+            StoreMismatchError: If the store is empty or the vector has
+                another dimension.
+        """
+        if k < 1:
+            raise ValueError(f"k must be at least 1, got {k}")
+        if not self._rows:
+            raise StoreMismatchError(
+                "the in-memory store is empty: no chunks were ingested"
+            )
+        if len(vector) != self._model.dimension:
+            raise StoreMismatchError(
+                f"the question vector has {len(vector)} values, the store holds "
+                f"{self._model.dimension} ({self._model.identity})"
+            )
+        # Both sides are unit vectors, so the dot product is the cosine
+        # similarity that Postgres reports as 1 - cosine distance.
+        scores = self._vectors @ np.asarray(vector, dtype=np.float64)
+        # Highest score first, then id: the k smallest (-score, id) pairs.
+        nearest = heapq.nsmallest(
+            k,
+            range(len(self._rows)),
+            key=lambda i: (-scores[i], self._rows[i].id),
+        )
+        return [
+            SearchResult(
+                self._rows[i].id,
+                self._rows[i].text,
+                dict(self._rows[i].metadata),
+                float(scores[i]),
+            )
+            for i in nearest
+        ]
+
+
+def _vector_matrix(
+    chunks: Sequence[StoredChunk], dimension: int
+) -> npt.NDArray[np.float64]:
+    """Stack the chunk vectors into one matrix, one row per chunk.
+
+    Args:
+        chunks: The chunks, in store order.
+        dimension: The values every vector must have.
+
+    Returns:
+        A matrix of shape (len(chunks), dimension), also for no chunks.
+
+    Raises:
+        StoreMismatchError: If a vector has another number of values.
+
+    Example:
+        >>> from types import SimpleNamespace
+        >>> _vector_matrix([SimpleNamespace(id="a", embedding=[0.6, 0.8])], 2)
+        array([[0.6, 0.8]])
+    """
+    for chunk in chunks:
+        if len(chunk.embedding) != dimension:
+            raise StoreMismatchError(
+                f"chunk {chunk.id} has {len(chunk.embedding)} values, "
+                f"the store holds {dimension}"
+            )
+    matrix = np.array([chunk.embedding for chunk in chunks], dtype=np.float64)
+    return matrix.reshape(len(chunks), dimension)

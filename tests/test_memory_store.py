@@ -1,0 +1,182 @@
+"""Unit tests for searching the in-memory store."""
+
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from catalog_rag.store import (
+    MemoryStore,
+    SearchResult,
+    StoredChunk,
+    StoreMismatchError,
+    StoreModel,
+    stored_metadata,
+)
+
+if TYPE_CHECKING:
+    from screen import Chunk
+
+    # mypy proves the provided chunk can be stored without a conversion.
+    _provided_chunk: StoredChunk = Chunk(id="", text="", embedding=[])
+
+BGE_SMALL = StoreModel("bge-small@5c38ec7c405ec4b44b94cc5a9bb96e735b38267a", 3)
+E5_SMALL = StoreModel("e5-small@ffb93f3bd4047442299a41ebb6fa998a38507c52", 3)
+
+VENT_CASEMENT_ID = "impervia-spec-sheet-pros.pdf::p2::table_row::2"
+VENT_CASEMENT = (
+    'Vent Casement | Min. Width: 17-1/2" | Min. Height: 20" | '
+    'Max. Width: 37-1/2" | Max. Height: 79-1/2"'
+)
+FOOTNOTE_8_ID = "impervia-spec-sheet-pros.pdf::p3::footnote::7"
+FOOTNOTE_8 = 'Vent casement with impact glass max width is 35-1/2".'
+DOUBLE_HUNG_ID = "defender-series-vinyl-windows-spec-sheet.pdf::p2::table_row::1"
+DOUBLE_HUNG = 'Double-Hung | Min. Width: 17.875"'
+
+
+@dataclass(slots=True)
+class Row:
+    """A chunk as ingest hands it over, shaped like the provided Chunk."""
+
+    id: str
+    text: str
+    embedding: list[float]
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+def rows() -> list[Row]:
+    # Unit vectors, so each score is the dot product with the question below:
+    # 1.0 for the vent casement row, 0.6 for footnote 8, 0.0 for Double-Hung.
+    return [
+        Row(DOUBLE_HUNG_ID, DOUBLE_HUNG, [0.0, 0.0, 1.0], {"page": 2}),
+        Row(FOOTNOTE_8_ID, FOOTNOTE_8, [0.6, 0.8, 0.0], {"page": 3}),
+        Row(VENT_CASEMENT_ID, VENT_CASEMENT, [1.0, 0.0, 0.0], {"page": 2}),
+    ]
+
+
+QUESTION = [1.0, 0.0, 0.0]
+
+
+def ids(results: Sequence[SearchResult]) -> list[str]:
+    return [result.id for result in results]
+
+
+def test_search_returns_nearest_first_with_cosine_scores() -> None:
+    store = MemoryStore(rows(), BGE_SMALL)
+
+    results = store.search(QUESTION, k=3)
+
+    assert ids(results) == [VENT_CASEMENT_ID, FOOTNOTE_8_ID, DOUBLE_HUNG_ID]
+    assert [result.score for result in results] == pytest.approx([1.0, 0.6, 0.0])
+
+
+def test_search_returns_text_and_metadata_with_the_model() -> None:
+    store = MemoryStore(rows(), BGE_SMALL)
+
+    [best] = store.search(QUESTION, k=1)
+
+    assert best == SearchResult(
+        id=VENT_CASEMENT_ID,
+        text=VENT_CASEMENT,
+        metadata={"page": 2, "embedding_model": BGE_SMALL.identity},
+        score=best.score,
+    )
+    assert best.score == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize(("k", "expected"), [(1, 1), (2, 2), (3, 3), (10, 3)])
+def test_search_returns_at_most_k(k: int, expected: int) -> None:
+    store = MemoryStore(rows(), BGE_SMALL)
+
+    assert len(store.search(QUESTION, k=k)) == expected
+
+
+@pytest.mark.parametrize("k", [0, -1])
+def test_search_rejects_k_below_one(k: int) -> None:
+    store = MemoryStore(rows(), BGE_SMALL)
+
+    with pytest.raises(ValueError, match="k must be at least 1"):
+        store.search(QUESTION, k=k)
+
+
+def test_equal_scores_are_ordered_by_id() -> None:
+    # Editions of one product repeat rows word for word, so equal vectors are
+    # common; ordering ties by id keeps results the same on every run and in
+    # every store.
+    later = Row("b.pdf::p1::body::0", "same text", [1.0, 0.0, 0.0])
+    earlier = Row("a.pdf::p1::body::0", "same text", [1.0, 0.0, 0.0])
+    store = MemoryStore([later, earlier], BGE_SMALL)
+
+    assert ids(store.search(QUESTION, k=2)) == [earlier.id, later.id]
+
+
+def test_search_rejects_a_vector_of_another_dimension() -> None:
+    store = MemoryStore(rows(), BGE_SMALL)
+
+    with pytest.raises(StoreMismatchError, match="4 values, the store holds 3"):
+        store.search([1.0, 0.0, 0.0, 0.0], k=1)
+
+
+def test_searching_an_empty_store_raises() -> None:
+    store = MemoryStore([], BGE_SMALL)
+
+    with pytest.raises(StoreMismatchError, match="in-memory store is empty"):
+        store.search(QUESTION, k=1)
+
+
+def test_embedding_model_is_the_identity_of_a_filled_store() -> None:
+    assert MemoryStore(rows(), BGE_SMALL).embedding_model() == BGE_SMALL.identity
+
+
+def test_embedding_model_of_an_empty_store_is_none() -> None:
+    assert MemoryStore([], BGE_SMALL).embedding_model() is None
+
+
+def test_a_chunk_of_another_dimension_is_rejected() -> None:
+    short = Row(VENT_CASEMENT_ID, VENT_CASEMENT, [1.0, 0.0])
+
+    with pytest.raises(StoreMismatchError, match=VENT_CASEMENT_ID):
+        MemoryStore([short], BGE_SMALL)
+
+
+def test_the_chunks_are_not_changed() -> None:
+    chunks = rows()
+
+    MemoryStore(chunks, BGE_SMALL).search(QUESTION, k=3)
+
+    assert "embedding_model" not in chunks[0].metadata
+
+
+def test_stored_metadata_adds_the_model() -> None:
+    chunk = Row(FOOTNOTE_8_ID, FOOTNOTE_8, [0.6, 0.8, 0.0], {"kind": "footnote"})
+
+    assert stored_metadata(chunk, BGE_SMALL.identity) == {
+        "kind": "footnote",
+        "embedding_model": BGE_SMALL.identity,
+    }
+
+
+def test_stored_metadata_keeps_the_same_model() -> None:
+    chunk = Row(
+        FOOTNOTE_8_ID,
+        FOOTNOTE_8,
+        [0.6, 0.8, 0.0],
+        {"embedding_model": BGE_SMALL.identity},
+    )
+
+    assert stored_metadata(chunk, BGE_SMALL.identity) == {
+        "embedding_model": BGE_SMALL.identity
+    }
+
+
+def test_stored_metadata_rejects_another_model() -> None:
+    chunk = Row(
+        FOOTNOTE_8_ID,
+        FOOTNOTE_8,
+        [0.6, 0.8, 0.0],
+        {"embedding_model": E5_SMALL.identity},
+    )
+
+    with pytest.raises(StoreMismatchError, match=FOOTNOTE_8_ID):
+        stored_metadata(chunk, BGE_SMALL.identity)
