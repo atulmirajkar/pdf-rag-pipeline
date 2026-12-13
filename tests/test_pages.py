@@ -101,6 +101,29 @@ def test_blank_table_row_is_skipped_before_numbering() -> None:
     ]
 
 
+def test_split_table_row_shares_its_parent_and_advances_the_page_count() -> None:
+    records = short_page(
+        "| Style | Width | Height |\n"
+        "|---|---|---|\n"
+        "| Vent Awning | 20 in | 17 in |\n\n"
+        "| Style | Width |\n"
+        "|---|---|\n"
+        "| Fixed | 13 in |",
+        FakeEmbedder(window=109),
+    )
+
+    first, second = records.parents
+    assert [(c.id, c.text, c.metadata["parent_id"]) for c in records.chunks] == [
+        ("dealer-a/spec.pdf::p1::table_row::0", "Vent Awning | Width: 20 in", first.id),
+        (
+            "dealer-a/spec.pdf::p1::table_row::1",
+            "Vent Awning | Height: 17 in",
+            first.id,
+        ),
+        ("dealer-a/spec.pdf::p1::table_row::2", "Fixed | Width: 13 in", second.id),
+    ]
+
+
 @pytest.mark.parametrize(("source", "page_number"), ALL_PAGES)
 def test_index_counts_per_kind_and_page_from_zero(
     source: str, page_number: int

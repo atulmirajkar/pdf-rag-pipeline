@@ -201,13 +201,14 @@ def chunk_page(
             for link in linked_text.links
         ]
         metadata = _metadata(base, "body", body.section, footnote_ids)
-        chunks.append(_page_chunk(index, linked_text.text, metadata, counter))
+        body_id = chunk_id(source, page.page_number, "body", index)
+        chunks.append(_page_chunk(body_id, linked_text.text, metadata, counter))
 
-    # Step 3: table rows, which already carry their footnote ids.
-    for index, (row, heading) in enumerate(rows):
+    # Step 3: table rows already have their own IDs and footnote links.
+    for row, heading in rows:
         metadata = _metadata(base, "table_row", heading, row.footnote_ids)
         metadata["parent_id"] = row.parent_id
-        chunks.append(_page_chunk(index, row.text, metadata, counter))
+        chunks.append(_page_chunk(row.id, row.text, metadata, counter))
 
     # Step 4: footnotes, one chunk each.
     chunks.extend(_footnote_chunks(base, linked.footnotes, counter))
@@ -247,7 +248,8 @@ def _footnote_chunks(
                 f"is over {max_tokens} tokens"
             )
         metadata = _metadata(base, "footnote", None, [])
-        chunks.append(_page_chunk(index, text, metadata, counter))
+        footnote_id = chunk_id(base["source"], base["page"], "footnote", index)
+        chunks.append(_page_chunk(footnote_id, text, metadata, counter))
     return chunks
 
 
@@ -267,12 +269,12 @@ def _metadata(
 
 
 def _page_chunk(
-    index: int, text: str, metadata: dict[str, Any], counter: TokenCounter
+    record_id: str, text: str, metadata: dict[str, Any], counter: TokenCounter
 ) -> PageChunk:
-    """Give a chunk its id and its embedded text.
+    """Assemble a chunk and its embedding input using its assigned ID.
 
     Args:
-        index: 0-based position among the page's chunks of its kind.
+        record_id: The ID already assigned to this chunk.
         text: The chunk text.
         metadata: The chunk metadata, with source, page and kind.
         counter: The embedding model's token counter.
@@ -293,7 +295,7 @@ def _page_chunk(
             f"over {CONTEXT_PREFIX_BUDGET}: {prefix!r:.80}"
         )
     return PageChunk(
-        id=chunk_id(source, page_number, metadata["kind"], index),
+        id=record_id,
         text=text,
         embed_text=prefix + text,
         metadata=metadata,
