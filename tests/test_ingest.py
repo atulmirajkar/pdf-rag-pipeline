@@ -5,6 +5,7 @@ without converting a PDF; one slow test runs on `docs/`.
 """
 
 import json
+import shlex
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ from fakes import FakeEmbedder
 from ingest_fixtures import COLORS, WARRANTY, write_docs
 
 import ingest
+from catalog_rag.store import StoreModel, mismatch_message, store_tables
 
 DOCS = Path(__file__).parent.parent / "docs"
 
@@ -150,6 +152,22 @@ def test_unreachable_postgres_is_one_line_and_exits_1(
     assert out == ""
     assert "docker compose up -d --wait" in err
     assert "Traceback" not in err
+
+
+@pytest.mark.parametrize("table", ["chunks", "chunks_e5_small"])
+def test_mismatch_advice_parses_and_targets_the_wanted_model(table: str) -> None:
+    message = mismatch_message(
+        table, StoreModel("bge-small@old", 384), StoreModel("e5-small@current", 384)
+    )
+    rebuild, separate = (
+        ingest._parser().parse_args(shlex.split(line.split("python ingest.py ")[1]))
+        for line in message.splitlines()[1:]
+    )
+
+    assert rebuild.rebuild and rebuild.embedding_model == "e5-small"
+    assert (rebuild.table or "chunks") == table
+    assert not separate.rebuild and separate.embedding_model == "e5-small"
+    assert store_tables(separate.table).chunks != table
 
 
 def test_missing_docs_folder_is_a_usage_error(tmp_path: Path) -> None:

@@ -101,6 +101,10 @@ def mismatch_message(table: str, stored: StoreModel, wanted: StoreModel) -> str:
     bge-small and e5-small both give 384 values, so Postgres would accept the
     other model's vectors silently; the message names the identities, not
     only the dimensions.
+    Both commands name the wanted model, because a bare --rebuild runs the
+    default bge-small and an e5-small run would meet the same refusal again.
+    The second store gets another table than this one, so a bge-small store
+    in chunks_e5_small is not advised to keep both in chunks_e5_small.
 
     Args:
         table: The store's chunk table.
@@ -119,17 +123,20 @@ def mismatch_message(table: str, stored: StoreModel, wanted: StoreModel) -> str:
         ... ))  # doctest: +NORMALIZE_WHITESPACE
         table chunks holds bge-small@5c38ec7 vector(384),
             this run uses e5-small@ffb93f3 vector(384).
-        Rebuild it with: python ingest.py --rebuild
+        Rebuild it with: python ingest.py --rebuild --embedding-model e5-small
         or keep both with: python ingest.py --embedding-model e5-small
             --table chunks_e5_small
     """
     model_name = wanted.identity.split("@", 1)[0]
+    model = f"--embedding-model {model_name}"
+    separate = _table_for_model(model_name)
+    if separate == table:
+        separate = f"{separate}_alt"
     return (
         f"table {table} holds {stored.identity} vector({stored.dimension}), "
         f"this run uses {wanted.identity} vector({wanted.dimension}).\n"
-        f"Rebuild it with: {_ingest_command(table, '--rebuild')}\n"
-        f"or keep both with: python ingest.py --embedding-model {model_name} "
-        f"--table {_table_for_model(model_name)}"
+        f"Rebuild it with: {_ingest_command(table, '--rebuild', model)}\n"
+        f"or keep both with: {_ingest_command(separate, model)}"
     )
 
 
@@ -145,23 +152,21 @@ def empty_store_message(table: str) -> str:
     return f"store {table} is empty, run: {_ingest_command(table)}"
 
 
-def _ingest_command(table: str, flag: str | None = None) -> str:
+def _ingest_command(table: str, *options: str) -> str:
     """Build the ingest command line that writes to a store.
 
     Args:
         table: The store's chunk table, left out when it is the default.
-        flag: An extra flag, such as "--rebuild".
+        *options: Options before the table, such as "--rebuild".
 
     Returns:
         Such as "python ingest.py --rebuild --table chunks_e5_small".
 
     Example:
-        >>> _ingest_command("chunks", "--rebuild")
-        'python ingest.py --rebuild'
+        >>> _ingest_command("chunks", "--rebuild", "--embedding-model e5-small")
+        'python ingest.py --rebuild --embedding-model e5-small'
     """
-    parts = ["python ingest.py"]
-    if flag is not None:
-        parts.append(flag)
+    parts = ["python ingest.py", *options]
     if table != DEFAULT_TABLE:
         parts.append(f"--table {table}")
     return " ".join(parts)

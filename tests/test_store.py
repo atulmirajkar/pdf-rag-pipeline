@@ -76,7 +76,7 @@ def test_mismatch_message_names_both_models_and_both_fixes() -> None:
     assert message == (
         f"table chunks holds {BGE_SMALL.identity} vector(384), "
         f"this run uses {E5_SMALL.identity} vector(384).\n"
-        "Rebuild it with: python ingest.py --rebuild\n"
+        "Rebuild it with: python ingest.py --rebuild --embedding-model e5-small\n"
         "or keep both with: python ingest.py --embedding-model e5-small "
         "--table chunks_e5_small"
     )
@@ -92,9 +92,20 @@ def test_mismatch_message_names_both_dimensions() -> None:
 def test_mismatch_message_for_another_store_rebuilds_that_store() -> None:
     message = mismatch_message("chunks_e5_small", stored=E5_SMALL, wanted=BGE_SMALL)
 
-    assert "python ingest.py --rebuild --table chunks_e5_small\n" in message
+    assert (
+        "python ingest.py --rebuild --embedding-model bge-small "
+        "--table chunks_e5_small\n" in message
+    )
     assert message.endswith(
         "python ingest.py --embedding-model bge-small --table chunks_bge_small"
+    )
+
+
+def test_mismatch_message_keeps_both_in_another_table_than_this_one() -> None:
+    message = mismatch_message("chunks_e5_small", stored=BGE_SMALL, wanted=E5_SMALL)
+
+    assert message.endswith(
+        "python ingest.py --embedding-model e5-small --table chunks_e5_small_alt"
     )
 
 
