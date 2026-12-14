@@ -126,6 +126,18 @@ def test_path_with_id_separator_counts_as_failed(tmp_path: Path) -> None:
     assert converter.calls == []
 
 
+def test_loaded_and_failed_sources_use_the_same_normalized_relative_name(
+    tmp_path: Path,
+) -> None:
+    write(tmp_path, "Cafe\u0301/spec.md")
+    write(tmp_path, "Cafe\u0301/spec::bad.md")
+
+    result = load_documents(tmp_path, FakeConverter())
+
+    assert [document.source for document in result.documents] == ["Café/spec.md"]
+    assert result.failed_sources == frozenset({"Café/spec::bad.md"})
+
+
 def test_text_file_that_is_not_utf8_counts_as_failed(tmp_path: Path) -> None:
     write(tmp_path, "latin1.txt", "-40\xbaF".encode("latin-1"))
 

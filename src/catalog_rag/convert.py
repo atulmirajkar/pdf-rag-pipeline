@@ -174,10 +174,9 @@ def source_of(path: PurePath, root: PurePath) -> str:
             which would make chunk ids ambiguous.
     """
     try:
-        relative = path.relative_to(root)
+        source = _relative_name(path, root)
     except ValueError as err:
         raise ValueError(f"{path} is not under the docs root {root}") from err
-    source = unicodedata.normalize("NFC", "/".join(relative.parts))
     if ID_SEPARATOR in source:
         raise ValueError(f"source {source!r} contains {ID_SEPARATOR!r}")
     return source
@@ -220,10 +219,10 @@ def load_documents(root: Path, converter: Converter) -> LoadResult:
     return LoadResult(documents=tuple(documents), failed_sources=frozenset(failed))
 
 
-def _relative_name(path: Path, root: Path) -> str:
-    # Equals `source_of` for every valid file, and still names a file whose
-    # path `source_of` rejects, so it can be sorted and reported as failed.
-    return unicodedata.normalize("NFC", path.relative_to(root).as_posix())
+def _relative_name(path: PurePath, root: PurePath) -> str:
+    # `source_of` adds the id separator check on top of this name, so a file
+    # it rejects, such as "spec::bad.md", is still named, sorted and reported.
+    return unicodedata.normalize("NFC", "/".join(path.relative_to(root).parts))
 
 
 def _is_supported(path: Path) -> bool:
