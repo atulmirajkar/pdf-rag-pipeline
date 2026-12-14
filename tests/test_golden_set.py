@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from catalog_rag.golden import Fact, GoldenQuestion, load_golden_set
+from catalog_rag.golden import DEFAULT_GOLDEN_SET, Fact, GoldenQuestion, load_golden_set
 
 DEFENDER = "defender-series-vinyl-windows-spec-sheet.pdf"
 IMPERVIA = "impervia-spec-sheet-pros.pdf"
@@ -133,3 +133,51 @@ def test_a_file_without_questions_is_refused(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="questions"):
         load_golden_set(file)
+
+
+# The shipped set: the answer key and the probe questions, labelled by fact.
+SHIPPED_CATEGORIES = {
+    "table": ["Q2", "Q7", "P1", "P4"],
+    "body": ["Q1", "Q5", "Q6", "P2", "P3", "P8"],
+    "footnote": ["Q3", "Q4", "P5", "P6", "P7"],
+    "multi-document": ["Q8"],
+    "identifier": ["X1", "X2", "X3"],
+    "missing-attribute": [f"N{n}" for n in range(1, 8)],
+    "out-of-scope": [f"N{n}" for n in range(8, 12)],
+}
+
+
+def test_the_shipped_set_holds_the_30_questions_in_order() -> None:
+    questions = load_golden_set(DEFAULT_GOLDEN_SET)
+
+    assert [q.id for q in questions] == [
+        *(f"Q{n}" for n in range(1, 9)),
+        *(f"P{n}" for n in range(1, 9)),
+        *(f"X{n}" for n in range(1, 4)),
+        *(f"N{n}" for n in range(1, 12)),
+    ]
+    assert sum(q.answerable for q in questions) == 19
+
+
+def test_the_shipped_set_puts_each_question_in_its_category() -> None:
+    questions = load_golden_set(DEFAULT_GOLDEN_SET)
+
+    by_category: dict[str, list[str]] = {}
+    for question in questions:
+        by_category.setdefault(question.category, []).append(question.id)
+    assert by_category == SHIPPED_CATEGORIES
+
+
+def test_the_shipped_known_failures_are_n5_and_n6() -> None:
+    questions = load_golden_set(DEFAULT_GOLDEN_SET)
+
+    assert [q.id for q in questions if q.known_failure] == ["N5", "N6"]
+
+
+def test_every_shipped_fact_names_a_file_in_docs() -> None:
+    docs = Path(__file__).parents[1] / "docs"
+    questions = load_golden_set(DEFAULT_GOLDEN_SET)
+
+    sources = {fact.source for q in questions for fact in q.facts}
+    assert sources == {DEFENDER, IMPERVIA}
+    assert all((docs / source).is_file() for source in sources)

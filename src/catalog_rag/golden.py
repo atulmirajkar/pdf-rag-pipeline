@@ -41,6 +41,10 @@ type Category = Literal[
 CATEGORIES: tuple[str, ...] = get_args(Category.__value__)
 NEGATIVE_CATEGORIES = frozenset({"missing-attribute", "out-of-scope"})
 
+# The repository's golden set, read by evaluate.py and the end-to-end test;
+# the package is installed in editable mode, so this resolves to the checkout.
+DEFAULT_GOLDEN_SET = Path(__file__).resolve().parents[2] / "eval" / "golden_set.json"
+
 _QUESTION_KEYS = frozenset(
     {"id", "category", "question", "facts", "known_failure", "note"}
 )

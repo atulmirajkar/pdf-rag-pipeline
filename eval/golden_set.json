@@ -1,0 +1,236 @@
+{
+  "questions": [
+    {
+      "id": "Q1",
+      "category": "body",
+      "question": "How many insulating air chambers can a Defender Series frame have?",
+      "facts": [
+        {"source": "defender-series-vinyl-windows-spec-sheet.pdf", "page": 1, "terms": ["18"]}
+      ]
+    },
+    {
+      "id": "Q2",
+      "category": "table",
+      "question": "What is the maximum width of a Defender Series double-hung window?",
+      "note": "The Double-Hung and Single-Hung rows of page 2 both hold 53.125, so either row answers it.",
+      "facts": [
+        {"source": "defender-series-vinyl-windows-spec-sheet.pdf", "page": 2, "terms": ["53.125"]}
+      ]
+    },
+    {
+      "id": "Q3",
+      "category": "footnote",
+      "question": "What warning applies to window screens on the Defender Series?",
+      "facts": [
+        {"source": "defender-series-vinyl-windows-spec-sheet.pdf", "page": 1, "terms": ["will not stop"]}
+      ]
+    },
+    {
+      "id": "Q4",
+      "category": "footnote",
+      "question": "How much more impact-resistant is Impervia fiberglass than Andersen Fibrex, and how was it tested?",
+      "note": "The test method is footnote 2 on page 3, printed under the 73x claim it supports.",
+      "facts": [
+        {"source": "impervia-spec-sheet-pros.pdf", "page": 1, "terms": ["73x"]},
+        {"source": "impervia-spec-sheet-pros.pdf", "page": 3, "terms": ["ASTM D256"]}
+      ]
+    },
+    {
+      "id": "Q5",
+      "category": "body",
+      "question": "What temperature range is Impervia fiberglass tested to?",
+      "facts": [
+        {"source": "impervia-spec-sheet-pros.pdf", "page": 1, "terms": ["-40"]}
+      ]
+    },
+    {
+      "id": "Q6",
+      "category": "body",
+      "question": "Which Impervia windows use the Easy-Slide Operator, and what is the alternative?",
+      "facts": [
+        {"source": "impervia-spec-sheet-pros.pdf", "page": 1, "terms": ["Easy-Slide"]},
+        {"source": "impervia-spec-sheet-pros.pdf", "page": 2, "terms": ["fold-away"]}
+      ]
+    },
+    {
+      "id": "Q7",
+      "category": "table",
+      "question": "What is the FL approval number for the Impervia sliding patio door?",
+      "note": "The three Sliding Patio Door rows of page 2 all hold 39352.",
+      "facts": [
+        {"source": "impervia-spec-sheet-pros.pdf", "page": 2, "terms": ["39352"]}
+      ]
+    },
+    {
+      "id": "Q8",
+      "category": "multi-document",
+      "question": "Compare the solid frame colors offered by Defender Series and Impervia.",
+      "note": "Brown alone also matches Impervia's hardware finishes on page 2, so the phrase of the frame color list is used.",
+      "facts": [
+        {"source": "defender-series-vinyl-windows-spec-sheet.pdf", "page": 2, "terms": ["Bronze"]},
+        {"source": "impervia-spec-sheet-pros.pdf", "page": 2, "terms": ["Brown Exterior"]}
+      ]
+    },
+    {
+      "id": "P1",
+      "category": "table",
+      "question": "What is the minimum height of an Impervia vent awning window?",
+      "note": "17-1/2 alone is in five rows of page 2 (Vent Awning, Vent Casement, Vent Double-Hung, Vent Single-Hung, Sliding Window XOX), so the row label is required too.",
+      "facts": [
+        {"source": "impervia-spec-sheet-pros.pdf", "page": 2, "terms": ["Vent Awning", "Min. Height: 17-1/2\""]}
+      ]
+    },
+    {
+      "id": "P2",
+      "category": "body",
+      "question": "Which finish standard does the Impervia frame finish meet?",
+      "facts": [
+        {"source": "impervia-spec-sheet-pros.pdf", "page": 2, "terms": ["AAMA 624"]}
+      ]
+    },
+    {
+      "id": "P3",
+      "category": "body",
+      "question": "How much more light do InView screens let in?",
+      "facts": [
+        {"source": "defender-series-vinyl-windows-spec-sheet.pdf", "page": 2, "terms": ["14% more light"]}
+      ]
+    },
+    {
+      "id": "P4",
+      "category": "table",
+      "question": "What is the design pressure of a Defender Series sliding window?",
+      "note": "Each Defender row on page 2 has its own design pressure (Single-Hung +/-35, Double-Hung +/-45, Direct Set and Special Shapes +/-46), so the fact names the Sliding row and its value.",
+      "facts": [
+        {"source": "defender-series-vinyl-windows-spec-sheet.pdf", "page": 2, "terms": ["Sliding", "+/-38 - +/-58"]}
+      ]
+    },
+    {
+      "id": "P5",
+      "category": "footnote",
+      "question": "Do Defender Series windows meet ENERGY STAR guidelines in Canada?",
+      "note": "Impervia footnote 10 has the same sentence; it is not accepted, because the question names Defender.",
+      "facts": [
+        {"source": "defender-series-vinyl-windows-spec-sheet.pdf", "page": 1, "terms": ["Canada"]}
+      ]
+    },
+    {
+      "id": "P6",
+      "category": "footnote",
+      "question": "What is the maximum width of an Impervia vent casement with impact glass?",
+      "note": "The answer is footnote 8 on page 3; the Vent Casement row says 37-1/2, the width without impact glass.",
+      "facts": [
+        {"source": "impervia-spec-sheet-pros.pdf", "page": 3, "terms": ["35-1/2"]}
+      ]
+    },
+    {
+      "id": "P7",
+      "category": "footnote",
+      "question": "How was the tensile strength of Impervia fiberglass tested?",
+      "note": "Footnotes 1 and 6 on page 3 both hold ASTM D638, so either answers it.",
+      "facts": [
+        {"source": "impervia-spec-sheet-pros.pdf", "page": 3, "terms": ["ASTM D638"]}
+      ]
+    },
+    {
+      "id": "P8",
+      "category": "body",
+      "question": "What lock comes standard on Impervia sliding patio doors?",
+      "facts": [
+        {"source": "impervia-spec-sheet-pros.pdf", "page": 3, "terms": ["secure vent lock"]}
+      ]
+    },
+    {
+      "id": "X1",
+      "category": "identifier",
+      "question": "Which window has FL number 12604?",
+      "facts": [
+        {"source": "impervia-spec-sheet-pros.pdf", "page": 2, "terms": ["12604"]}
+      ]
+    },
+    {
+      "id": "X2",
+      "category": "identifier",
+      "question": "Which product is FL 17355?",
+      "facts": [
+        {"source": "defender-series-vinyl-windows-spec-sheet.pdf", "page": 2, "terms": ["17355"]}
+      ]
+    },
+    {
+      "id": "X3",
+      "category": "identifier",
+      "question": "What has a U-Factor of 0.15-0.47?",
+      "facts": [
+        {"source": "impervia-spec-sheet-pros.pdf", "page": 2, "terms": ["0.15-0.47"]}
+      ]
+    },
+    {
+      "id": "N1",
+      "category": "missing-attribute",
+      "question": "What does a Defender Series window cost per square foot?",
+      "facts": []
+    },
+    {
+      "id": "N2",
+      "category": "missing-attribute",
+      "question": "What is the lead time for an Impervia window order?",
+      "facts": []
+    },
+    {
+      "id": "N3",
+      "category": "missing-attribute",
+      "question": "How long does it take to install a Defender Series double-hung window?",
+      "facts": []
+    },
+    {
+      "id": "N4",
+      "category": "missing-attribute",
+      "question": "How many years does the Impervia warranty last?",
+      "facts": []
+    },
+    {
+      "id": "N5",
+      "category": "missing-attribute",
+      "question": "Does Pella offer financing for Defender Series windows?",
+      "facts": [],
+      "known_failure": "On-topic warranty and investment wording scores 6.17, above 3.5; a retrieval score cannot see that financing is missing."
+    },
+    {
+      "id": "N6",
+      "category": "missing-attribute",
+      "question": "How much does an Impervia sliding patio door weigh?",
+      "facts": [],
+      "known_failure": "The sliding patio door chunks are on topic and score 3.94, above 3.5; a retrieval score cannot see that the weight is missing."
+    },
+    {
+      "id": "N7",
+      "category": "missing-attribute",
+      "question": "What is the R-value of the Impervia foam-insulated frame?",
+      "facts": []
+    },
+    {
+      "id": "N8",
+      "category": "out-of-scope",
+      "question": "Which stores in Texas sell Defender Series windows?",
+      "facts": []
+    },
+    {
+      "id": "N9",
+      "category": "out-of-scope",
+      "question": "What is the return policy for special-order windows?",
+      "facts": []
+    },
+    {
+      "id": "N10",
+      "category": "out-of-scope",
+      "question": "What is the capital of France?",
+      "facts": []
+    },
+    {
+      "id": "N11",
+      "category": "out-of-scope",
+      "question": "How do I reset my account password?",
+      "facts": []
+    }
+  ]
+}
