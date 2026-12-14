@@ -24,7 +24,6 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from catalog_rag.convert import load_documents
 from catalog_rag.embedded import embed_chunks
 from catalog_rag.embeddings import (
     DEFAULT_EMBEDDING_MODEL,
@@ -34,7 +33,7 @@ from catalog_rag.embeddings import (
     get_embedder,
 )
 from catalog_rag.output import response_json, text_lines
-from catalog_rag.pages import chunk_documents
+from catalog_rag.pages import prepare_corpus
 from catalog_rag.pg_store import DATABASE_URL, PgStore, StoreUnavailableError
 from catalog_rag.registry import CONVERTERS, DEFAULT_CONVERTER
 from catalog_rag.rerank import CrossEncoderReranker
@@ -151,9 +150,8 @@ def _memory_store(docs: Path, named: str | None) -> tuple[Store, Embedder]:
         NotADirectoryError: If docs is not a folder.
     """
     embedder = get_embedder(named or DEFAULT_EMBEDDING_MODEL)
-    loaded = load_documents(docs, CONVERTERS[DEFAULT_CONVERTER])
-    corpus = chunk_documents(loaded.documents, embedder)
-    for source in sorted(loaded.failed_sources | corpus.failed_sources):
+    corpus = prepare_corpus(docs, CONVERTERS[DEFAULT_CONVERTER], embedder)
+    for source in sorted(corpus.failed_sources):
         logger.warning("left out %s, it failed to convert or chunk", source)
     store = MemoryStore(
         embed_chunks(corpus.records.chunks, embedder),

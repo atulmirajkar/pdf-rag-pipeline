@@ -27,7 +27,7 @@ from typing import Any
 from catalog_rag import convert
 from catalog_rag.embedded import embed_chunks
 from catalog_rag.embeddings import get_embedder
-from catalog_rag.pages import chunk_document, chunk_documents
+from catalog_rag.pages import chunk_document, prepare_corpus
 from catalog_rag.pg_store import DATABASE_URL, PgStore
 from catalog_rag.registry import CONVERTERS, DEFAULT_CONVERTER
 from catalog_rag.store import StoreModel
@@ -213,10 +213,9 @@ def ingest(docs_dir: Path) -> None:
     # load_documents and chunk_text above, because a Document's single text
     # cannot carry each page's OCR flag: the 250 Series B2B spec sheet's
     # outlined pages are read with OCR, and their chunks must say so.
-    loaded = convert.load_documents(docs_dir, CONVERTERS[DEFAULT_CONVERTER])
     embedder = get_embedder()
-    corpus = chunk_documents(loaded.documents, embedder)
-    failed = loaded.failed_sources | corpus.failed_sources
+    corpus = prepare_corpus(docs_dir, CONVERTERS[DEFAULT_CONVERTER], embedder)
+    failed = corpus.failed_sources
     for source in sorted(failed):
         logger.warning("Kept the previous chunks of %s, it failed to ingest", source)
 

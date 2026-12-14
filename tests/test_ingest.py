@@ -102,6 +102,27 @@ def test_failed_file_is_skipped_and_the_run_exits_1(
     assert "failed: bad.md" in err
 
 
+def test_dump_reports_both_kinds_of_failure(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    docs = write_docs(
+        tmp_path,
+        {
+            "unreadable.md": b"broken \xff",
+            "oversized.md": b"word " * 411,
+            "warranty.md": WARRANTY,
+        },
+    )
+    code, records, err = run(capsys, ["--docs", str(docs), "--dump-chunks"])
+
+    assert code == 1
+    assert [r["id"] for r in records] == ["warranty.md::p1::body::0"]
+    assert [line for line in err.splitlines() if line.startswith("failed:")] == [
+        "failed: oversized.md",
+        "failed: unreadable.md",
+    ]
+
+
 @pytest.mark.parametrize("write_flag", [["--table", "chunks_e5_small"], ["--rebuild"]])
 def test_dump_with_a_write_flag_is_a_usage_error(
     tmp_path: Path, write_flag: list[str]

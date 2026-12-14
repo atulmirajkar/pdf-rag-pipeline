@@ -10,10 +10,11 @@ its text, `impervia spec sheet pros | page 2 | Product Specifications | ...`.
 import logging
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any
 
 from catalog_rag.chunking import ChunkKind, body_chunks, chunk_id, context_prefix
-from catalog_rag.convert import LoadedDocument, PageMarkdown
+from catalog_rag.convert import Converter, LoadedDocument, PageMarkdown, load_documents
 from catalog_rag.footnotes import (
     Footnote,
     PageWithFootnotes,
@@ -71,6 +72,31 @@ class CorpusRecords:
 
     records: ChunkRecords
     failed_sources: frozenset[str]
+
+
+def prepare_corpus(
+    root: Path, converter: Converter, counter: TokenCounter
+) -> CorpusRecords:
+    """Load and chunk a docs folder, collecting both kinds of source failures.
+
+    A source can fail in either stage: a PDF that does not convert, or a page
+    with a word over the model's token budget.
+    The command lines report and keep both alike, so they share this one union.
+
+    Args:
+        root: The docs directory, such as docs/.
+        converter: The PDF converter to use.
+        counter: The selected model's tokenizer and budget.
+
+    Returns:
+        Chunk and parent records, with the sources skipped by either stage.
+
+    Raises:
+        NotADirectoryError: If root is not a folder.
+    """
+    loaded = load_documents(root, converter)
+    corpus = chunk_documents(loaded.documents, counter)
+    return CorpusRecords(corpus.records, loaded.failed_sources | corpus.failed_sources)
 
 
 def chunk_documents(

@@ -25,11 +25,10 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from catalog_rag.convert import load_documents
 from catalog_rag.dump import count_table, json_lines
 from catalog_rag.embedded import embed_chunks
 from catalog_rag.embeddings import DEFAULT_EMBEDDING_MODEL, MODELS, get_embedder
-from catalog_rag.pages import chunk_documents
+from catalog_rag.pages import prepare_corpus
 from catalog_rag.pg_store import (
     DATABASE_URL,
     PgStore,
@@ -61,13 +60,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--dump-chunks writes nothing, it takes no --table or --rebuild")
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
 
+    embedder = get_embedder(args.embedding_model)
     try:
-        loaded = load_documents(args.docs, CONVERTERS[args.converter])
+        corpus = prepare_corpus(args.docs, CONVERTERS[args.converter], embedder)
     except NotADirectoryError as err:
         parser.error(str(err))
-    embedder = get_embedder(args.embedding_model)
-    corpus = chunk_documents(loaded.documents, embedder)
-    failed = loaded.failed_sources | corpus.failed_sources
+    failed = corpus.failed_sources
 
     if args.dump_chunks:
         for line in json_lines(corpus.records):
