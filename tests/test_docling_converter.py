@@ -7,9 +7,12 @@ from pathlib import Path
 
 import pymupdf
 import pytest
+from huggingface_hub.errors import LocalEntryNotFoundError
 
+from catalog_rag import docling_converter
 from catalog_rag.convert import PageMarkdown
 from catalog_rag.docling_converter import DoclingConverter, page_ranges
+from catalog_rag.huggingface_download import ModelUnavailableError
 from catalog_rag.registry import CONVERTERS, DEFAULT_CONVERTER
 
 # The answer-key PDFs: this file is in tests/, so two levels up is the repository
@@ -149,3 +152,20 @@ def test_page_with_only_an_image_is_empty_so_it_is_retried_with_ocr(
     (page_markdown,) = docling.convert_pages(path, None, False)
 
     assert page_markdown.markdown.strip() == ""
+
+
+def test_docling_models_that_cannot_be_downloaded_raise_one_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Unreachable:
+        """Stands in for Docling's DocumentConverter with an empty model cache."""
+
+        def convert(self, path: Path, **kwargs: object) -> None:
+            raise LocalEntryNotFoundError("Got: ConnectError")
+
+    monkeypatch.setattr(
+        docling_converter, "_build_document_converter", lambda ocr: Unreachable()
+    )
+
+    with pytest.raises(ModelUnavailableError, match="Docling"):
+        DoclingConverter().convert_pages(Path("defender.pdf"), None, ocr=False)

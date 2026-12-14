@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from catalog_rag.convert import PageMarkdown, load_documents
+from catalog_rag.huggingface_download import ModelUnavailableError
 
 
 @dataclass
@@ -150,3 +151,20 @@ def test_text_file_that_is_not_utf8_counts_as_failed(tmp_path: Path) -> None:
 def test_missing_root_raises(tmp_path: Path) -> None:
     with pytest.raises(NotADirectoryError):
         load_documents(tmp_path / "missing", FakeConverter())
+
+
+def test_a_model_that_cannot_be_downloaded_stops_the_load_instead_of_failing_files(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Docling's models are fetched on the first PDF: every PDF would fail for
+    # the same reason, which is not the file's fault.
+    class Unavailable(FakeConverter):
+        def convert(self, path: Path) -> list[PageMarkdown]:
+            raise ModelUnavailableError("could not download Docling's models")
+
+    write(tmp_path, "defender.pdf")
+    write(tmp_path, "impervia.pdf")
+
+    with pytest.raises(ModelUnavailableError):
+        load_documents(tmp_path, Unavailable())
+    assert "failed to load" not in caplog.text

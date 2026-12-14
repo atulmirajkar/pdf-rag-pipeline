@@ -13,6 +13,8 @@ logged, and the run exits 1 listing it, so one damaged PDF does not hide the
 rest of the catalog.
 A store that refuses the write, such as one built with another model, ends the
 run with its one-line message and exit 1, and is left unchanged.
+So does a model that is not in the local cache and cannot be downloaded, such
+as on a first run without network.
 
 `--dump-chunks` prints every chunk and table parent as JSON lines on stdout
 instead, embedding and writing nothing.
@@ -28,6 +30,7 @@ from pathlib import Path
 from catalog_rag.dump import count_table, json_lines
 from catalog_rag.embedded import embed_chunks
 from catalog_rag.embeddings import DEFAULT_EMBEDDING_MODEL, MODELS, get_embedder
+from catalog_rag.huggingface_download import ModelUnavailableError
 from catalog_rag.pages import prepare_corpus
 from catalog_rag.pg_store import (
     DATABASE_URL,
@@ -48,8 +51,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         argv: Arguments without the program name, or None for sys.argv.
 
     Returns:
-        0 when every file was chunked and written, 1 when a file was left out
-        or the store refused the write.
+        0 when every file was chunked and written, 1 when a file was left out,
+        a model could not be downloaded or the store refused the write.
     """
     parser = _parser()
     args = parser.parse_args(argv)
@@ -64,6 +67,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         corpus = prepare_corpus(args.docs, CONVERTERS[args.converter], embedder)
     except NotADirectoryError as err:
         parser.error(str(err))
+    except ModelUnavailableError as err:
+        # The message names the model and the network as the fix, and each
+        # file's traceback would blame the files instead.
+        print(err, file=sys.stderr)
+        return 1
     failed = corpus.failed_sources
 
     if args.dump_chunks:
@@ -81,9 +89,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 failed_sources=failed,
                 rebuild=args.rebuild,
             )
-        except (StoreMismatchError, StoreUnavailableError, StoreBusyError) as err:
+        except (
+            StoreMismatchError,
+            StoreUnavailableError,
+            StoreBusyError,
+            ModelUnavailableError,
+        ) as err:
             # The message already names the fix, such as "--rebuild" or
             # "docker compose up -d --wait", so a traceback adds nothing.
+            # Embedding loads the model, so its download can fail here too.
             print(err, file=sys.stderr)
             return 1
         print(report.summary(table), file=sys.stderr)

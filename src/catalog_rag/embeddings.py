@@ -11,6 +11,7 @@ from functools import cache, cached_property
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from catalog_rag.huggingface_cache import load_cached_first
+from catalog_rag.huggingface_download import model_unavailable
 from catalog_rag.tokens import TokenCounter
 
 # Importing sentence-transformers loads torch, about 5 seconds, so it is
@@ -227,6 +228,10 @@ def load_sentence_transformer(spec: EmbeddingSpec) -> "SentenceTransformer":
 
     Returns:
         The loaded model.
+
+    Raises:
+        ModelUnavailableError: If the model is not in the local cache and
+            cannot be downloaded, such as on a first run without network.
     """
     from sentence_transformers import SentenceTransformer
 
@@ -240,7 +245,15 @@ def load_sentence_transformer(spec: EmbeddingSpec) -> "SentenceTransformer":
             local_files_only=local_files_only,
         )
 
-    return load_cached_first(load)
+    # A cache miss falls back to the Hub inside load_cached_first, so an
+    # OSError here is the download's own failure, or a damaged model.
+    try:
+        return load_cached_first(load)
+    except OSError as err:
+        unavailable = model_unavailable(spec.model_id, err)
+        if unavailable is None:
+            raise
+        raise unavailable from err
 
 
 class SentenceTransformerEmbedder:

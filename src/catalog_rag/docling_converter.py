@@ -49,8 +49,11 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from huggingface_hub.errors import LocalEntryNotFoundError
+
 from catalog_rag.convert import PageMarkdown, convert_with_ocr_retry
 from catalog_rag.docling_reading_order import Box, label_band_order
+from catalog_rag.huggingface_download import DOCLING_MODELS, model_unavailable
 from catalog_rag.repairs import (
     collapse_dot_leaders,
     demote_colon_headings,
@@ -105,7 +108,34 @@ class DoclingConverter:
 
         Returns:
             The requested pages in page order.
+
+        Raises:
+            ModelUnavailableError: If Docling's models are not in the local
+                cache and cannot be downloaded.
         """
+        try:
+            documents = self._documents(path, page_numbers, ocr)
+        except LocalEntryNotFoundError as err:
+            # Docling fetches its models on the first conversion, so with an
+            # empty cache and no network every PDF would fail alike.
+            unavailable = model_unavailable(DOCLING_MODELS, err)
+            if unavailable is None:
+                raise
+            raise unavailable from err
+        for document in documents:
+            _reorder_label_bands(document)
+        return [
+            PageMarkdown(
+                page_number=number, markdown=_page_markdown(document, number), ocr=ocr
+            )
+            for document in documents
+            for number in sorted(document.pages)
+        ]
+
+    def _documents(
+        self, path: Path, page_numbers: Sequence[int] | None, ocr: bool
+    ) -> list["DoclingDocument"]:
+        """Run Docling on the requested pages, one document per page range."""
         converter = self._document_converter(ocr)
         # Each Docling conversion returns one DoclingDocument, and its `pages`
         # maps the original 1-based page numbers it holds to their page data.
@@ -119,15 +149,7 @@ class DoclingConverter:
                 converter.convert(path, page_range=page_range).document
                 for page_range in page_ranges(page_numbers)
             ]
-        for document in documents:
-            _reorder_label_bands(document)
-        return [
-            PageMarkdown(
-                page_number=number, markdown=_page_markdown(document, number), ocr=ocr
-            )
-            for document in documents
-            for number in sorted(document.pages)
-        ]
+        return documents
 
     def clean(self, page: PageMarkdown) -> PageMarkdown:
         """Remove control characters, dot leaders and back-cover lines.

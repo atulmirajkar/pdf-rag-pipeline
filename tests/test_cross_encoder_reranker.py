@@ -10,7 +10,9 @@ from typing import Literal
 import numpy as np
 import numpy.typing as npt
 import pytest
+from huggingface_hub.errors import LocalEntryNotFoundError
 
+from catalog_rag.huggingface_download import ModelUnavailableError
 from catalog_rag.rerank import (
     DEFAULT_RERANKER,
     CrossEncoderReranker,
@@ -216,3 +218,22 @@ def test_real_pair_count_matches_the_model_input(
     # 39 is the length of the tokenizer's own pair encoding, measured.
     assert real_reranker.count_pair_tokens(Q2, DOUBLE_HUNG) == 39
     assert real_reranker.max_pair_tokens == 512
+
+
+def test_a_failed_download_raises_one_line_naming_the_reranker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def rate_limited(model_id: str, **kwargs: object) -> str:
+        raise OSError("We couldn't connect") from LocalEntryNotFoundError(
+            "429 Too Many Requests"
+        )
+
+    fake_library = ModuleType("sentence_transformers")
+    fake_library.CrossEncoder = rate_limited  # type: ignore[attr-defined]
+    fake_torch = ModuleType("torch")
+    fake_torch.nn = SimpleNamespace(Identity=object)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "sentence_transformers", fake_library)
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+
+    with pytest.raises(ModelUnavailableError, match=r"ms-marco-MiniLM-L-6-v2"):
+        load_cross_encoder(DEFAULT_RERANKER)

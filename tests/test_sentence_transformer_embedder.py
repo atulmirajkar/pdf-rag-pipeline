@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Literal
 import numpy as np
 import numpy.typing as npt
 import pytest
+from huggingface_hub.errors import LocalEntryNotFoundError
 
 from catalog_rag.embeddings import (
     Embedder,
@@ -21,6 +22,7 @@ from catalog_rag.embeddings import (
     load_sentence_transformer,
     spec_for,
 )
+from catalog_rag.huggingface_download import ModelUnavailableError
 
 # Only the slow tests load the real library, importing it takes about 5 seconds.
 if TYPE_CHECKING:
@@ -429,3 +431,33 @@ def test_real_question_is_closest_to_its_own_row(
     # pgvector ranks by: 0.699 for Double-Hung against 0.641 for Single-Hung
     # and 0.573 for Sliding.
     assert question @ own_row > question @ other_row
+
+
+def test_a_failed_download_raises_one_line_naming_the_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def unreachable(model_id: str, **kwargs: object) -> str:
+        raise OSError("We couldn't connect") from LocalEntryNotFoundError(
+            "Got: ConnectError"
+        )
+
+    fake_library = ModuleType("sentence_transformers")
+    fake_library.SentenceTransformer = unreachable  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "sentence_transformers", fake_library)
+
+    with pytest.raises(ModelUnavailableError, match=r"BAAI/bge-small-en-v1\.5"):
+        load_sentence_transformer(BGE_SMALL)
+
+
+def test_a_load_error_that_is_not_a_download_is_raised_as_it_is(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def damaged(model_id: str, **kwargs: object) -> str:
+        raise OSError("Unable to load weights")
+
+    fake_library = ModuleType("sentence_transformers")
+    fake_library.SentenceTransformer = damaged  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "sentence_transformers", fake_library)
+
+    with pytest.raises(OSError, match="Unable to load weights"):
+        load_sentence_transformer(BGE_SMALL)

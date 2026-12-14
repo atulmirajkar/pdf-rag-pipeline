@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path, PurePath
 from typing import Protocol
 
+from catalog_rag.huggingface_download import ModelUnavailableError
+
 logger = logging.getLogger(__name__)
 
 ID_SEPARATOR = "::"
@@ -201,6 +203,8 @@ def load_documents(root: Path, converter: Converter) -> LoadResult:
     Raises:
         NotADirectoryError: If `root` is not a directory, because an empty
             result would otherwise look like an empty catalog.
+        ModelUnavailableError: If the converter's models cannot be downloaded,
+            which would fail every file alike.
     """
     if not root.is_dir():
         raise NotADirectoryError(f"docs root {root} is not a directory")
@@ -242,6 +246,10 @@ def _load_one(path: Path, root: Path, converter: Converter) -> LoadedDocument | 
             ]
         else:
             pages = convert_normalized(converter, path)
+    except ModelUnavailableError:
+        # A model that cannot be downloaded fails every file alike, so it
+        # stops the run instead of being reported against this file.
+        raise
     except Exception:
         logger.exception("failed to load %s", _relative_name(path, root))
         return None

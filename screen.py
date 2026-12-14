@@ -16,6 +16,8 @@ Run
 
 A file that fails to load or chunk is named on stderr as "failed: <source>"
 and the run exits 1, while the other files are still ingested and displayed.
+A model that is not in the local cache and cannot be downloaded ends the run
+with one line naming it, and exit 1.
 """
 
 from __future__ import annotations
@@ -32,6 +34,7 @@ from typing import Any
 from catalog_rag import convert
 from catalog_rag.embedded import embed_chunks
 from catalog_rag.embeddings import get_embedder
+from catalog_rag.huggingface_download import ModelUnavailableError
 from catalog_rag.pages import chunk_document, prepare_corpus
 from catalog_rag.pg_store import DATABASE_URL, PgStore, SyncReport
 from catalog_rag.registry import CONVERTERS, DEFAULT_CONVERTER
@@ -387,8 +390,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         argv: Arguments without the program name, or None for sys.argv.
 
     Returns:
-        0 when every file was ingested, 1 when a file was left out; the
-        other files are still ingested, saved and displayed.
+        0 when every file was ingested, 1 when a file was left out, and the
+        other files are still ingested, saved and displayed, or when a model
+        could not be downloaded.
     """
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument(
@@ -408,7 +412,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    ingest(args.docs)
+    try:
+        ingest(args.docs)
+    except ModelUnavailableError as err:
+        # One line naming the model and the network, instead of a traceback
+        # per file that would blame the files.
+        print(err, file=sys.stderr)
+        return 1
     if args.store == "postgres":
         report = pg_save(STORE, DATABASE_URL, PARENTS.values(), FAILED_SOURCES)
         if report is None:

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Literal, Protocol
 
 from catalog_rag.embeddings import Tokenizer
 from catalog_rag.huggingface_cache import load_cached_first
+from catalog_rag.huggingface_download import model_unavailable
 
 # Importing sentence-transformers loads torch, about 5 seconds, so it is
 # imported for type hints only here and for real on the first model load.
@@ -124,6 +125,10 @@ def load_cross_encoder(spec: RerankerSpec) -> PairScorer:
 
     Returns:
         The loaded model.
+
+    Raises:
+        ModelUnavailableError: If the model is not in the local cache and
+            cannot be downloaded, such as on a first run without network.
     """
     from sentence_transformers import CrossEncoder
     from torch import nn
@@ -143,7 +148,15 @@ def load_cross_encoder(spec: RerankerSpec) -> PairScorer:
         )
         return model
 
-    return load_cached_first(load)
+    # A cache miss falls back to the Hub inside load_cached_first, so an
+    # OSError here is the download's own failure, or a damaged model.
+    try:
+        return load_cached_first(load)
+    except OSError as err:
+        unavailable = model_unavailable(spec.model_id, err)
+        if unavailable is None:
+            raise
+        raise unavailable from err
 
 
 class CrossEncoderReranker:

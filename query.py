@@ -45,6 +45,7 @@ from catalog_rag.embeddings import (
     embedder_for_identity,
     get_embedder,
 )
+from catalog_rag.huggingface_download import ModelUnavailableError
 from catalog_rag.output import response_json, text_lines
 from catalog_rag.pages import prepare_corpus
 from catalog_rag.pg_store import DATABASE_URL, PgStore, StoreUnavailableError
@@ -75,7 +76,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     Returns:
         0 when the question was answered or refused, 1 when the store could
-        not be searched.
+        not be searched or a model could not be downloaded.
     """
     parser = _parser()
     args = parser.parse_args(argv)
@@ -87,9 +88,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         store, embedder = _open_store(args)
         options = QueryOptions(args.k, args.min_score)
         response = run_query(args.question, store, embedder, reranker, options)
-    except (StoreMismatchError, StoreUnavailableError) as err:
+    except (StoreMismatchError, StoreUnavailableError, ModelUnavailableError) as err:
         # The message already names the fix, such as "run: python ingest.py"
         # or "docker compose up -d --wait", so a traceback adds nothing.
+        # The embedder, the reranker and, for --store memory, Docling load
+        # their models here, so a failed download ends up here too.
         print(err, file=sys.stderr)
         return 1
     except NotADirectoryError as err:
