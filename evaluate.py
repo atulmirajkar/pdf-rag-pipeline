@@ -22,11 +22,11 @@ The report gives, per category and overall:
 then the incorrect questions with each fact's place, the known failures with
 the reason they are accepted, and the latency per question after one
 warm-up question.
-It exits 0 when the run completes, 1 when the store cannot be searched.
+It exits 0 when the run completes, 1 when the store cannot be searched or a
+model cannot be downloaded.
 """
 
 import argparse
-import logging
 import sys
 import time
 from collections.abc import Sequence
@@ -37,10 +37,12 @@ from catalog_rag.cli_arguments import (
     add_store_arguments,
     check_arguments,
 )
+from catalog_rag.cli_logging import configure_logging
 from catalog_rag.embeddings import Embedder
 from catalog_rag.evaluation import QuestionOutcome, score_question
 from catalog_rag.evaluation_report import RunInfo, report_lines
 from catalog_rag.golden import DEFAULT_GOLDEN_SET, GoldenQuestion, load_golden_set
+from catalog_rag.huggingface_download import ModelUnavailableError
 from catalog_rag.pg_store import StoreUnavailableError
 from catalog_rag.rerank import CrossEncoderReranker, Reranker
 from catalog_rag.search import (
@@ -60,7 +62,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         argv: Arguments without the program name, or None for sys.argv.
 
     Returns:
-        0 when the run completed, 1 when the store could not be searched.
+        0 when the run completed, 1 when the store could not be searched or a
+        model could not be downloaded.
     """
     parser = _parser()
     args = parser.parse_args(argv)
@@ -69,7 +72,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         questions = load_golden_set(args.golden)
     except (OSError, ValueError) as err:
         parser.error(f"cannot read the golden set {args.golden}: {err}")
-    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
+    configure_logging()
 
     reranker = CrossEncoderReranker()
     options = QueryOptions(args.k, args.min_score)
@@ -78,8 +81,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.store, args.table, args.docs, args.embedding_model
         )
         outcomes = _run(questions, store, embedder, reranker, options)
-    except (StoreMismatchError, StoreUnavailableError) as err:
-        # The message already names the fix, as query.py prints it.
+    except (StoreMismatchError, StoreUnavailableError, ModelUnavailableError) as err:
+        # The message already names the fix, as query.py prints it; for
+        # --store memory, Docling and the embedder load their models here.
         print(err, file=sys.stderr)
         return 1
     except NotADirectoryError as err:

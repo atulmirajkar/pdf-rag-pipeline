@@ -8,6 +8,7 @@ import pytest
 from fakes import FakeReranker
 from ingest_fixtures import COLORS, write_docs
 
+import evaluate
 import ingest
 import query
 import screen
@@ -27,7 +28,8 @@ def unavailable(*args: object) -> None:
 
 
 # Each command line, the module whose corpus step it calls, and the arguments
-# that reach that step; query.py builds its memory store through store_opening.
+# that reach that step; query.py and evaluate.py build their memory store
+# through store_opening.
 COMMANDS: list[tuple[ModuleType, ModuleType, Callable[[Path], list[str]]]] = [
     (ingest, ingest, lambda docs: ["--docs", str(docs)]),
     (
@@ -36,11 +38,14 @@ COMMANDS: list[tuple[ModuleType, ModuleType, Callable[[Path], list[str]]]] = [
         lambda docs: ["--store", "memory", "--docs", str(docs), "colors?"],
     ),
     (screen, screen, lambda docs: ["--docs", str(docs)]),
+    (evaluate, store_opening, lambda docs: ["--store", "memory", "--docs", str(docs)]),
 ]
 
 
 @pytest.mark.parametrize(
-    ("command", "corpus_module", "argv"), COMMANDS, ids=["ingest", "query", "screen"]
+    ("command", "corpus_module", "argv"),
+    COMMANDS,
+    ids=["ingest", "query", "screen", "evaluate"],
 )
 def test_a_model_that_cannot_be_downloaded_is_one_line_and_exit_1(
     command: ModuleType,
@@ -52,6 +57,7 @@ def test_a_model_that_cannot_be_downloaded_is_one_line_and_exit_1(
 ) -> None:
     monkeypatch.setattr(corpus_module, "prepare_corpus", unavailable)
     monkeypatch.setattr(query, "CrossEncoderReranker", FakeReranker)
+    monkeypatch.setattr(evaluate, "CrossEncoderReranker", FakeReranker)
     docs = write_docs(tmp_path, {"spec.md": COLORS})
 
     assert command.main(argv(docs)) == 1
