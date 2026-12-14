@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from fakes import FakeEmbedder
+from ingest_fixtures import COLORS, WARRANTY, write_docs
 
 import screen
 
@@ -31,12 +32,6 @@ def test_embed_texts_with_the_real_default_model() -> None:
 
 
 DOCS = Path(__file__).parent.parent / "docs"
-COLORS = (
-    b"## Colors\n\nWhite\n\n| Style | Width |\n|---|---|\n| Vent Awning | 20 in |\n"
-)
-WARRANTY = (
-    b"## Warranty\n\nBacked by one of the strongest limited lifetime warranties.\n"
-)
 
 
 @pytest.fixture
@@ -47,14 +42,6 @@ def embedder(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeEmbedder]:
     monkeypatch.setattr(screen, "STORE", [])
     monkeypatch.setattr(screen, "PARENTS", {})
     yield fake
-
-
-def write_docs(root: Path, files: dict[str, bytes]) -> Path:
-    for name, content in files.items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
-    return root
 
 
 def test_load_documents_walks_the_folder_in_source_order(tmp_path: Path) -> None:

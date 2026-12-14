@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 from fakes import FakeEmbedder
+from ingest_fixtures import COLORS, WARRANTY, write_docs
 
 import ingest
 
@@ -31,22 +32,6 @@ class WordCounter:
 @pytest.fixture(autouse=True)
 def counter_only(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ingest, "get_embedder", lambda name: WordCounter())
-
-
-def write_docs(root: Path, files: dict[str, bytes]) -> Path:
-    for name, content in files.items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
-    return root
-
-
-COLORS = (
-    b"## Colors\n\nWhite\n\n| Style | Width |\n|---|---|\n| Vent Awning | 20 in |\n"
-)
-WARRANTY = (
-    b"## Warranty\n\nBacked by one of the strongest limited lifetime warranties.\n"
-)
 
 
 def run(

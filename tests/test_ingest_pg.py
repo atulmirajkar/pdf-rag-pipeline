@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 from fakes import FakeEmbedder
+from ingest_fixtures import COLORS, WARRANTY, write_docs
 from psycopg import sql
-from test_ingest import COLORS, WARRANTY, write_docs
 
 import ingest
 from catalog_rag.pg_store import connect

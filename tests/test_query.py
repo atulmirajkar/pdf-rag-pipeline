@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 from fakes import FakeEmbedder, FakeReranker
+from ingest_fixtures import COLORS, WARRANTY, write_docs
 from store_records import table
-from test_ingest import COLORS, WARRANTY, write_docs
 from test_search_run_query import CHUNKS, VENT_CASEMENT_ID
 
 import ingest
