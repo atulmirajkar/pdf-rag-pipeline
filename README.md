@@ -2,6 +2,21 @@
 
 A small take-home / pairing exercise for backend AI engineer candidates.
 
+## Running the solution
+
+```
+pip install -r requirements.txt      # Python 3.12; installs the package from src/ as well
+docker compose up -d --wait          # Postgres with pgvector
+python ingest.py                     # convert, chunk, embed and store docs/ (a second run changes nothing)
+python query.py "What is the maximum width of a Defender Series double-hung window?"
+python query.py --store memory "..." # without the database: ingests docs/ in the process
+pytest                               # all tests; the Postgres ones skip when the database is down
+```
+
+The first run downloads about 650 MB of models and takes about a minute; later queries take about 5 s on CPU.
+`NOTES.md` explains the chunking and retrieval choices, the measured results, the tradeoffs and what comes next.
+The rest of this file is the original task description.
+
 ## Layout
 
 ```
