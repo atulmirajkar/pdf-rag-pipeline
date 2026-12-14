@@ -1,0 +1,13 @@
+.git
+.venv
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.env
+# Local-only paths, symlinks outside the build context.
+CLAUDE.md
+PLAN.md
+design
+corpus_extra

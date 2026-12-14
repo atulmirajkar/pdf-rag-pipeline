@@ -16,6 +16,19 @@ pytest                               # all tests; the Postgres ones skip when th
 ```
 
 The first run downloads about 650 MB of models and takes about a minute; later queries take about 5 s on CPU.
+
+Or run the Python side in Docker too, with no local Python setup (a 2 GB image with CPU-only torch, built on the first run):
+
+```
+docker compose run --rm app python ingest.py
+docker compose run --rm app python query.py "What is the maximum width of a Defender Series double-hung window?"
+docker compose run --rm app python screen.py --store postgres
+docker compose run --rm app pytest
+```
+
+`run` starts the database first, the models stay in a Docker volume between runs, and `docs/` is mounted from this folder.
+Each query takes about 7 s this way, against about 5 s natively, because every `run` starts a new container that imports the libraries and loads the models again.
+
 `NOTES.md` explains the chunking and retrieval choices, the measured results, the tradeoffs and what comes next.
 The rest of this file is the original task description.
 

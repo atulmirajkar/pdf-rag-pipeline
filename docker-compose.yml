@@ -19,5 +19,26 @@ services:
       timeout: 3s
       retries: 20
 
+  # The pipeline itself, for running without a local Python setup:
+  #   docker compose run --rm app python query.py "..."
+  app:
+    build: .
+    # A service with a profile is skipped unless that profile is active.
+    # So "docker compose up -d --wait" starts only db, as before, without
+    # building this 2 GB image for those who run Python locally.
+    # Naming the service, as in "docker compose run app ...", activates it.
+    profiles: ["app"]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@db:5432/screen
+    volumes:
+      # The downloaded models, about 650 MB, kept between runs.
+      - models:/cache/huggingface
+      # docs/ from the host, so swapped or added PDFs are ingested without a rebuild.
+      - ./docs:/app/docs:ro
+
 volumes:
   pgdata:
+  models:
