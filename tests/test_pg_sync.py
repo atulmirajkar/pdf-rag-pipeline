@@ -1,6 +1,7 @@
 """Integration tests for writing an ingest into the Postgres store."""
 
 import time
+from dataclasses import replace
 from typing import Any
 
 import psycopg
@@ -411,3 +412,23 @@ def test_a_failure_during_the_write_leaves_the_previous_content(
 
     assert stored_rows(pg_url, pg_tables.chunks) == before
     assert len(stored_parents(pg_url, pg_tables.parents)) == 1
+
+
+@pytest.mark.parametrize("rebuild", [False, True])
+def test_a_failed_parent_upsert_rolls_back_the_chunk_upsert(
+    pg_url: str, pg_tables: StoreTables, rebuild: bool
+) -> None:
+    store = PgStore(pg_url, pg_tables.chunks)
+    chunks = rows()
+    parent = table()
+    store.sync(chunks, [parent], BGE_SMALL)
+    before_chunks = stored_rows(pg_url, pg_tables.chunks)
+    before_parents = stored_parents(pg_url, pg_tables.parents)
+
+    chunks[0] = replace(chunks[0], text="Double-Hung specification updated")
+    invalid_parent = replace(parent, text="Invalid parent \x00 text")
+    with pytest.raises(psycopg.DataError, match="cannot contain NUL"):
+        store.sync(chunks, [invalid_parent], BGE_SMALL, rebuild=rebuild)
+
+    assert stored_rows(pg_url, pg_tables.chunks) == before_chunks
+    assert stored_parents(pg_url, pg_tables.parents) == before_parents

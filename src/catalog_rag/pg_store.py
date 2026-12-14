@@ -215,24 +215,7 @@ class PgStore:
             # Step 4: create the tables of a new store, such as chunks_e5_small.
             _create_tables(conn, self._tables, model.dimension)
             # Step 5: upsert on the stable id, so a rerun rewrites the same rows.
-            with conn.cursor() as cursor:
-                cursor.executemany(
-                    sql.SQL(
-                        "INSERT INTO {} (id, text, metadata, embedding) "
-                        "VALUES (%s, %s, %s, %s) ON CONFLICT (id) DO UPDATE SET "
-                        "text = EXCLUDED.text, metadata = EXCLUDED.metadata, "
-                        "embedding = EXCLUDED.embedding"
-                    ).format(sql.Identifier(self._tables.chunks)),
-                    chunk_rows,
-                )
-                cursor.executemany(
-                    sql.SQL(
-                        "INSERT INTO {} (id, text, metadata) VALUES (%s, %s, %s) "
-                        "ON CONFLICT (id) DO UPDATE SET "
-                        "text = EXCLUDED.text, metadata = EXCLUDED.metadata"
-                    ).format(sql.Identifier(self._tables.parents)),
-                    parent_rows,
-                )
+            _upsert_rows(conn, self._tables, chunk_rows, parent_rows)
             # Step 6: remove the rows this ingest did not write, such as
             # body::6 of a page that now gives 6 body chunks instead of 7.
             failed = sorted(failed_sources)
@@ -464,6 +447,40 @@ class PgStore:
                 f"store {self._tables.chunks} is being written by another ingest, "
                 f"gave up after waiting {self._lock_timeout_seconds:g} s"
             ) from err
+
+
+def _upsert_rows(
+    conn: psycopg.Connection[TupleRow],
+    tables: StoreTables,
+    chunk_rows: Sequence[_ChunkRow],
+    parent_rows: Sequence[_ParentRow],
+) -> None:
+    """Write chunks and table parents in the caller's transaction.
+
+    Args:
+        conn: The open connection with the store's writer lock held.
+        tables: The chunk and table parent tables.
+        chunk_rows: The prepared chunk parameters, including vectors.
+        parent_rows: The prepared parameters for whole tables.
+    """
+    with conn.cursor() as cursor:
+        cursor.executemany(
+            sql.SQL(
+                "INSERT INTO {} (id, text, metadata, embedding) "
+                "VALUES (%s, %s, %s, %s) ON CONFLICT (id) DO UPDATE SET "
+                "text = EXCLUDED.text, metadata = EXCLUDED.metadata, "
+                "embedding = EXCLUDED.embedding"
+            ).format(sql.Identifier(tables.chunks)),
+            chunk_rows,
+        )
+        cursor.executemany(
+            sql.SQL(
+                "INSERT INTO {} (id, text, metadata) VALUES (%s, %s, %s) "
+                "ON CONFLICT (id) DO UPDATE SET "
+                "text = EXCLUDED.text, metadata = EXCLUDED.metadata"
+            ).format(sql.Identifier(tables.parents)),
+            parent_rows,
+        )
 
 
 def _delete_stale(
