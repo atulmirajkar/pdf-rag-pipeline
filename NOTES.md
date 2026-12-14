@@ -1,7 +1,7 @@
 # Notes
 
 Retrieval over product spec-sheet PDFs: a question returns ranked chunks with source, page and score, or "No relevant results".
-Every choice below was measured on the two PDFs in `docs/` and on a local robustness corpus of 24 more public Pella PDFs (manuals, scanned sheets, near-duplicate editions; 331 pages in all, not included in the repository).
+The main choices below were measured on the two PDFs in `docs/` and on a local robustness corpus of 24 more public Pella PDFs (manuals, scanned sheets, near-duplicate editions; 331 pages in all, not included in the repository).
 
 ## Running it
 
@@ -32,7 +32,7 @@ python ingest.py --dump-chunks       # every chunk and table as JSON lines, embe
 python query.py --help               # the same, and what each part of a result means
 python query.py --json "..."         # the whole response, with scores and attached footnotes and tables
 python query.py --store memory "..." # no database: ingests docs/ in the process, about 18 s per call
-pytest -m e2e                        # only the answer key, end to end on the real models and Postgres
+pytest -m e2e                        # the golden set and store checks, end to end on the real models and Postgres
 ```
 
 `--dump-chunks` prints the chunks on stdout and a count per source, page and kind on stderr, so `python ingest.py --dump-chunks > chunks.jsonl` keeps the chunks and shows the counts.
@@ -133,7 +133,7 @@ The gain from 0.848 to 0.977 has two parts: the reranker's own order gives 0.932
 The one fact not first is Q8's Impervia "Brown Exterior", second after the Defender colors, because the question names both products.
 
 The report lists the incorrect questions, none on `docs/`, and apart from them the known failures, recorded with their reason: financing (score 6.17) and a door's weight (3.94) are answered, because they find on-topic chunks and a retrieval score cannot see that the asked value is missing.
-Latency is p50 268 ms, p95 294 ms per question once the models are loaded.
+Latency is p50 268 ms, p95 294 ms per question on Postgres once the models are loaded.
 `pytest -m e2e` checks the same set and fails on any new miss or on a known failure that starts passing, so the record stays exact.
 
 ## Chunking
@@ -220,7 +220,7 @@ Metadata stays in one `jsonb` column rather than a column per key, because the p
 A key that later needs an index can become a generated column without changing the writers.
 
 **Exact cosine search, no vector index.**
-A search takes 10 ms at 6609 chunks, and the default HNSW index dropped Q5's answer in 3 of 5 builds.
+Measured with an earlier chunker that made 6609 chunks of the same 26 PDFs, where the current one makes 5338, an exact search took 10 ms, and the default HNSW index dropped Q5's answer from the top 5 in 3 of 5 builds.
 
 **One transaction per ingest, under an advisory lock.**
 It upserts on `id` and deletes the ids this run no longer produced, because upserting alone left stale rows after re-chunking.
@@ -246,7 +246,8 @@ On the 22 facts of the evaluation set, the reranker's order raised MRR from 0.85
 
 **A gate on the rerank score refuses most unanswerable questions.**
 Cosine scores cannot: with bge-small the price question scored 0.747 while a correct answer scored 0.728.
-The rerank score separates them far better (AUC 0.98 against 0.88), and 3.5 sits halfway between the strongest refused negative (2.48) and the weakest correct answer (4.44) on the probe questions.
+The rerank score separates them better: on the 16 answerable questions without an identifier and the 11 unanswerable ones of the evaluation set, AUC 0.96 against 0.88 for cosine.
+The threshold 3.5 sits halfway between the strongest refused negative (2.48) and the weakest correct answer (4.44) of those questions.
 Two negatives still pass it, financing (6.17) and a door's weight (3.94), because the chunks they find are on topic; the evaluation above lists them as known failures.
 A question whose identifier appears in the results shown (the top 5 by default) is answered regardless, because exact lookups score low but rank first.
 
