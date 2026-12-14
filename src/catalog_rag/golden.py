@@ -1,6 +1,7 @@
 """The golden set: evaluation questions labelled with the facts they need.
 
-A fact is a source, a page and the words that must appear together, not a
+A fact is a source, the pages that state it and the words that must appear
+together, not a
 chunk id: ids such as "impervia-spec-sheet-pros.pdf::p2::table_row::2" are
 positions that a chunking change renumbers, while Impervia page 3 holding
 "ASTM D256" stays true.
@@ -52,24 +53,26 @@ DEFAULT_GOLDEN_SET = Path(__file__).resolve().parents[2] / "eval" / "golden_set.
 _QUESTION_KEYS = frozenset(
     {"id", "category", "question", "facts", "known_failure", "note"}
 )
-_FACT_KEYS = frozenset({"source", "page", "terms"})
+_FACT_KEYS = frozenset({"source", "pages", "terms"})
 
 
 @dataclass(frozen=True, slots=True)
 class Fact:
-    """Words an answer must show, at the source and page they come from.
+    """Words an answer must show, at the source and pages that state them.
 
     Attributes:
         source: The file, relative to the docs root, such as
             "impervia-spec-sheet-pros.pdf".
-        page: Its 1-based page.
+        pages: The 1-based pages that state the fact, usually one; Impervia
+            says "73x more impact-resistant" on page 1 and again on page 2,
+            so Q4's 73x fact accepts both.
         terms: Strings that must all be in one chunk, ignoring case; P1 needs
             "Vent Awning" and 'Min. Height: 17-1/2"', because 17-1/2 alone is
             in five Impervia rows.
     """
 
     source: str
-    page: int
+    pages: tuple[int, ...]
     terms: tuple[str, ...]
 
 
@@ -131,11 +134,12 @@ def holds(source: str, page: int, text: str, fact: Fact) -> bool:
         fact: The fact to look for.
 
     Returns:
-        True when source and page match and every term is in the text,
+        True when the source matches, the page is one of the fact's pages,
+        and every term is in the text,
         ignoring case.
 
     Example:
-        >>> fact = Fact("impervia.pdf", 3, ("ASTM D256",))
+        >>> fact = Fact("impervia.pdf", (3,), ("ASTM D256",))
         >>> holds("impervia.pdf", 3, "... using astm d256, Method C.", fact)
         True
         >>> holds("impervia.pdf", 1, "... using ASTM D256, Method C.", fact)
@@ -144,7 +148,7 @@ def holds(source: str, page: int, text: str, fact: Fact) -> bool:
     lowered = text.lower()
     return (
         source == fact.source
-        and page == fact.page
+        and page in fact.pages
         and all(term.lower() in lowered for term in fact.terms)
     )
 
@@ -190,7 +194,7 @@ def load_golden_set(path: Path) -> tuple[GoldenQuestion, ...]:
     Raises:
         ValueError: If the file has no questions list, an entry is not an
             object, or a question has a repeated id, an unknown key or
-            category, an empty text, a fact with a bad source, page or terms,
+            category, an empty text, a fact with a bad source, pages or terms,
             or facts that disagree with its category; the message names the
             question.
     """
@@ -291,21 +295,21 @@ def _fact(qid: str, raw: Mapping[str, object]) -> Fact:
 
     Args:
         qid: The question's id, for the messages.
-        raw: Such as {"source": "impervia-spec-sheet-pros.pdf", "page": 3,
+        raw: Such as {"source": "impervia-spec-sheet-pros.pdf", "pages": [3],
             "terms": ["ASTM D256"]}.
 
     Returns:
         The fact, terms as a tuple.
 
     Raises:
-        ValueError: If a key is unknown, the source is empty, the page is not
-            an integer of 1 or more, or the terms are missing or hold an
-            empty string.
+        ValueError: If a key is unknown, the source is empty, the pages are
+            not a non-empty list of distinct integers of 1 or more, or the
+            terms are missing or hold an empty string.
 
     Example:
-        >>> raw = {"source": "impervia.pdf", "page": 3, "terms": ["ASTM D256"]}
+        >>> raw = {"source": "impervia.pdf", "pages": [1, 2], "terms": ["73x"]}
         >>> _fact("Q4", raw)
-        Fact(source='impervia.pdf', page=3, terms=('ASTM D256',))
+        Fact(source='impervia.pdf', pages=(1, 2), terms=('73x',))
     """
     unknown = sorted(set(raw) - _FACT_KEYS)
     if unknown:
@@ -313,10 +317,16 @@ def _fact(qid: str, raw: Mapping[str, object]) -> Fact:
     source = raw.get("source")
     if not (isinstance(source, str) and source):
         raise ValueError(f"{qid}: a fact needs its source file, got {source!r}")
-    page = raw.get("page")
-    # bool is an int in Python, and a page of True would read as page 1.
-    if not (isinstance(page, int) and not isinstance(page, bool) and page >= 1):
-        raise ValueError(f"{qid}: page must be an integer of 1 or more, got {page!r}")
+    pages = raw.get("pages")
+    if not (
+        isinstance(pages, list)
+        and pages
+        and all(_is_page(page) for page in pages)
+        and len(set(pages)) == len(pages)
+    ):
+        raise ValueError(
+            f"{qid}: pages must be a list of distinct page numbers, got {pages!r}"
+        )
     terms = raw.get("terms")
     if not (
         isinstance(terms, list)
@@ -326,4 +336,12 @@ def _fact(qid: str, raw: Mapping[str, object]) -> Fact:
         raise ValueError(
             f"{qid}: terms must be a non-empty list of words, got {terms!r}"
         )
-    return Fact(source, page, tuple(terms))
+    return Fact(source, tuple(pages), tuple(terms))
+
+
+def _is_page(value: object) -> TypeGuard[int]:
+    """Whether a value is a 1-based page number.
+
+    bool is an int in Python, and a page of True would read as page 1.
+    """
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1

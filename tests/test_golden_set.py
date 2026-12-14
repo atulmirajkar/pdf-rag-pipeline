@@ -22,8 +22,8 @@ Q8: dict[str, Any] = {
     ),
     "note": "Brown alone also matches Impervia's hardware finishes on page 2.",
     "facts": [
-        {"source": DEFENDER, "page": 2, "terms": ["Bronze"]},
-        {"source": IMPERVIA, "page": 2, "terms": ["Brown Exterior"]},
+        {"source": DEFENDER, "pages": [2], "terms": ["Bronze"]},
+        {"source": IMPERVIA, "pages": [2], "terms": ["Brown Exterior"]},
     ],
 }
 N5: dict[str, Any] = {
@@ -49,8 +49,8 @@ def test_a_question_loads_with_every_field(tmp_path: Path) -> None:
         text=Q8["question"],
         category="multi-document",
         facts=(
-            Fact(DEFENDER, 2, ("Bronze",)),
-            Fact(IMPERVIA, 2, ("Brown Exterior",)),
+            Fact(DEFENDER, (2,), ("Bronze",)),
+            Fact(IMPERVIA, (2,), ("Brown Exterior",)),
         ),
         known_failure=None,
         note=Q8["note"],
@@ -92,12 +92,16 @@ def _set_fact_key(key: str, value: object) -> Callable[[dict[str, Any]], None]:
         pytest.param(_set_key("facts", "Bronze"), "facts", id="facts-not-list"),
         pytest.param(_set_key("category", "out-of-scope"), "negative", id="negative"),
         pytest.param(_set_fact_key("source", ""), "source", id="no-source"),
-        pytest.param(_set_fact_key("page", 0), "page", id="page-0"),
-        pytest.param(_set_fact_key("page", "2"), "page", id="page-text"),
-        pytest.param(_set_fact_key("page", True), "page", id="page-bool"),
+        pytest.param(_set_fact_key("pages", [0]), "pages", id="page-0"),
+        pytest.param(_set_fact_key("pages", ["2"]), "pages", id="page-text"),
+        pytest.param(_set_fact_key("pages", [True]), "pages", id="page-bool"),
+        pytest.param(_set_fact_key("pages", []), "pages", id="no-pages"),
+        pytest.param(_set_fact_key("pages", 2), "pages", id="pages-not-list"),
+        pytest.param(_set_fact_key("pages", [2, 2]), "pages", id="page-repeated"),
         pytest.param(_set_fact_key("terms", []), "terms", id="no-terms"),
         pytest.param(_set_fact_key("terms", [""]), "terms", id="empty-term"),
-        pytest.param(_set_fact_key("pages", 2), "pages", id="unknown-fact-key"),
+        # One page used to be "page"; the old key is refused, not ignored.
+        pytest.param(_set_fact_key("page", 2), "page", id="unknown-fact-key"),
     ],
 )
 def test_a_bad_question_is_refused_naming_it(
@@ -181,3 +185,12 @@ def test_every_shipped_fact_names_a_file_in_docs() -> None:
     sources = {fact.source for q in questions for fact in q.facts}
     assert sources == {DEFENDER, IMPERVIA}
     assert all((docs / source).is_file() for source in sources)
+
+
+def test_a_fact_stated_on_two_pages_accepts_both() -> None:
+    by_id = {q.id: q for q in load_golden_set(DEFAULT_GOLDEN_SET)}
+
+    # Impervia says 73x on p1 and p2, and Easy-Slide on p1 and under the
+    # "Casement & Awning" heading on p2.
+    assert by_id["Q4"].facts[0] == Fact(IMPERVIA, (1, 2), ("73x",))
+    assert by_id["Q6"].facts[0] == Fact(IMPERVIA, (1, 2), ("Easy-Slide",))

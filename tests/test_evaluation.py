@@ -18,8 +18,8 @@ CLAIM_TEXT = (
     "Pella's fiberglass is 73x more impact-resistant than Andersen's Fibrex windows."
 )
 
-TESTED_73X = Fact(IMPERVIA, 1, ("73x",))
-ASTM_D256 = Fact(IMPERVIA, 3, ("ASTM D256",))
+TESTED_73X = Fact(IMPERVIA, (1,), ("73x",))
+ASTM_D256 = Fact(IMPERVIA, (3,), ("ASTM D256",))
 Q4 = GoldenQuestion(
     "Q4",
     "How much more impact-resistant is Impervia fiberglass than Andersen Fibrex,"

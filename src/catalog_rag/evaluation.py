@@ -120,7 +120,7 @@ def _dense_rank(pool: Sequence[SearchResult], fact: Fact) -> int | None:
         The 1-based position, or None when no chunk in the pool holds it.
 
     Example:
-        >>> fact = Fact("impervia.pdf", 3, ("ASTM D256",))
+        >>> fact = Fact("impervia.pdf", (3,), ("ASTM D256",))
         >>> meta = {"source": "impervia.pdf", "page": 3}
         >>> pool = [
         ...     SearchResult("a", "Footnote 1: strength", meta, 0.69),

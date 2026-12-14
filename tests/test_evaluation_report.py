@@ -38,8 +38,8 @@ Q4 = outcome(
     True,
     7.59,
     (
-        FactOutcome(Fact(IMPERVIA, 1, ("73x",)), FoundAt(1, None), 1),
-        FactOutcome(Fact(IMPERVIA, 3, ("ASTM D256",)), FoundAt(1, FOOTNOTE_2_ID), 8),
+        FactOutcome(Fact(IMPERVIA, (1,), ("73x",)), FoundAt(1, None), 1),
+        FactOutcome(Fact(IMPERVIA, (3,), ("ASTM D256",)), FoundAt(1, FOOTNOTE_2_ID), 8),
     ),
 )
 # Q6 with Easy-Slide missed, as a regression would show it.
@@ -49,8 +49,8 @@ Q6_MISSED = outcome(
     True,
     5.74,
     (
-        FactOutcome(Fact(IMPERVIA, 1, ("Easy-Slide",)), None, 25),
-        FactOutcome(Fact(IMPERVIA, 2, ("fold-away",)), FoundAt(1, None), 1),
+        FactOutcome(Fact(IMPERVIA, (1,), ("Easy-Slide",)), None, 25),
+        FactOutcome(Fact(IMPERVIA, (2,), ("fold-away",)), FoundAt(1, None), 1),
     ),
 )
 N5 = outcome(

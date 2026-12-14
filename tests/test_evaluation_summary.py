@@ -43,18 +43,21 @@ Q4 = outcome(
     "Q4",
     "footnote",
     True,
-    ((Fact(IMPERVIA, 1, ("73x",)), 1, 1), (Fact(IMPERVIA, 3, ("ASTM D256",)), 1, 8)),
+    (
+        (Fact(IMPERVIA, (1,), ("73x",)), 1, 1),
+        (Fact(IMPERVIA, (3,), ("ASTM D256",)), 1, 8),
+    ),
 )
 Q6 = outcome(
     "Q6",
     "body",
     True,
     (
-        (Fact(IMPERVIA, 1, ("Easy-Slide",)), 2, 2),
-        (Fact(IMPERVIA, 2, ("fold-away",)), 1, 1),
+        (Fact(IMPERVIA, (1,), ("Easy-Slide",)), 2, 2),
+        (Fact(IMPERVIA, (2,), ("fold-away",)), 1, 1),
     ),
 )
-X2 = outcome("X2", "identifier", True, ((Fact(DEFENDER, 2, ("17355",)), 1, 21),))
+X2 = outcome("X2", "identifier", True, ((Fact(DEFENDER, (2,), ("17355",)), 1, 21),))
 N5 = outcome("N5", "missing-attribute", True, known_failure="scores 6.17")
 N10 = outcome("N10", "out-of-scope", False)
 OUTCOMES = [Q4, Q6, X2, N5, N10]
@@ -106,7 +109,7 @@ def test_the_overall_row_averages_over_facts() -> None:
 
 def test_a_missed_fact_counts_zero() -> None:
     missed = outcome(
-        "Q6", "body", True, ((Fact(IMPERVIA, 1, ("Easy-Slide",)), None, 25),)
+        "Q6", "body", True, ((Fact(IMPERVIA, (1,), ("Easy-Slide",)), None, 25),)
     )
 
     body = summarize([missed], K)[0]
@@ -128,7 +131,7 @@ def test_a_negative_category_has_no_fact_metrics() -> None:
 
 def test_known_failures_are_listed_apart_from_new_ones() -> None:
     q6_refused = outcome(
-        "Q6", "body", False, ((Fact(IMPERVIA, 2, ("fold-away",)), None, 1),)
+        "Q6", "body", False, ((Fact(IMPERVIA, (2,), ("fold-away",)), None, 1),)
     )
 
     assert failures([Q4, q6_refused, N5, N10]) == Failures(

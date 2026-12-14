@@ -27,19 +27,19 @@ GOLDEN: list[dict[str, object]] = [
         "id": "P9",
         "category": "table",
         "question": "vent casement max width",
-        "facts": [{"source": IMPERVIA, "page": 2, "terms": ["Vent Casement"]}],
+        "facts": [{"source": IMPERVIA, "pages": [2], "terms": ["Vent Casement"]}],
     },
     {
         "id": "Q4",
         "category": "footnote",
         "question": "impact resistant than Andersen Fibrex",
-        "facts": [{"source": IMPERVIA, "page": 3, "terms": ["ASTM D256"]}],
+        "facts": [{"source": IMPERVIA, "pages": [3], "terms": ["ASTM D256"]}],
     },
     {
         "id": "Q2",
         "category": "table",
         "question": "vent casement max width of a Defender double-hung",
-        "facts": [{"source": DEFENDER, "page": 2, "terms": ["53.125"]}],
+        "facts": [{"source": DEFENDER, "pages": [2], "terms": ["53.125"]}],
     },
     {
         "id": "N10",

@@ -110,7 +110,7 @@ def test_mrr_over_every_fact_is_at_least_0_9(
     outcomes = [score_question(q, answers[q.id], [], 0.0) for q in GOLDEN]
     overall = summarize(outcomes, K)[-1]
 
-    # 0.955 measured on docs/: Q6's Easy-Slide and Q8's Impervia colors rank 2nd.
+    # 0.977 measured on docs/: only Q8's Impervia colors rank 2nd.
     assert overall.facts_in_top_k == Rate(22, 22)
     assert overall.mrr is not None
     assert overall.mrr >= 0.9
