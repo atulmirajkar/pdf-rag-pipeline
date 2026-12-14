@@ -7,6 +7,7 @@ tested on hand-built results.
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from itertools import chain
 
 from catalog_rag.golden import Fact, FoundAt, GoldenQuestion, holds, result_rank
 from catalog_rag.search import GateReason, QueryResponse
@@ -145,3 +146,147 @@ def _dense_rank(pool: Sequence[SearchResult], fact: Fact) -> int | None:
         if holds(source, page, candidate.text, fact):
             return position
     return None
+
+
+@dataclass(frozen=True, slots=True)
+class Rate:
+    """A count out of a total, printed as a count so few questions show.
+
+    Attributes:
+        hits: How many met the condition, such as 9 negatives refused.
+        total: Out of how many, such as 11 negatives.
+    """
+
+    hits: int
+    total: int
+
+    @property
+    def value(self) -> float | None:
+        """The share, None when there is nothing to count."""
+        return self.hits / self.total if self.total else None
+
+    def __str__(self) -> str:
+        """Such as "9/11", or "-" for a category with nothing to count."""
+        return f"{self.hits}/{self.total}" if self.total else "-"
+
+
+@dataclass(frozen=True, slots=True)
+class Summary:
+    """One report row: a category, or every question overall.
+
+    Attributes:
+        label: The category, such as "footnote", or "overall".
+        questions: How many questions the row covers.
+        facts_in_top_k: Facts a printed result shows.
+        facts_at_1: Facts the first printed result shows.
+        mrr: Mean of 1 / result rank over facts, a miss counting 0; None for
+            a row without facts, such as "out-of-scope".
+        dense_mrr: The same over dense ranks, counting only those within k,
+            as if the cosine order were printed; None without facts.
+        answered: Answerable questions the gate answered.
+        refused: Negatives the gate refused.
+    """
+
+    label: str
+    questions: int
+    facts_in_top_k: Rate
+    facts_at_1: Rate
+    mrr: float | None
+    dense_mrr: float | None
+    answered: Rate
+    refused: Rate
+
+
+@dataclass(frozen=True, slots=True)
+class Failures:
+    """The incorrect questions, new ones apart from accepted ones.
+
+    Attributes:
+        unexpected: Incorrect without a recorded reason, the ones to read.
+        known: Incorrect as recorded in the golden set, such as N5
+            financing, answered at 6.17.
+    """
+
+    unexpected: tuple[QuestionOutcome, ...]
+    known: tuple[QuestionOutcome, ...]
+
+
+def summarize(outcomes: Sequence[QuestionOutcome], k: int) -> tuple[Summary, ...]:
+    """Summarize outcomes per category, in file order, then overall.
+
+    Each question is in one category, so the category rows add up to the
+    overall row.
+
+    Args:
+        outcomes: One per golden question, in file order.
+        k: How many results are printed, for the dense MRR.
+
+    Returns:
+        A row per category that has questions, then the "overall" row.
+    """
+    by_category: dict[str, list[QuestionOutcome]] = {}
+    for outcome in outcomes:
+        by_category.setdefault(outcome.question.category, []).append(outcome)
+    rows = [_summary(label, group, k) for label, group in by_category.items()]
+    return (*rows, _summary("overall", outcomes, k))
+
+
+def failures(outcomes: Sequence[QuestionOutcome]) -> Failures:
+    """Split the incorrect questions into unexpected and known ones.
+
+    Args:
+        outcomes: One per golden question, in file order.
+
+    Returns:
+        The incorrect outcomes, in file order, split by whether the golden
+        set records a known failure for them.
+    """
+    incorrect = [outcome for outcome in outcomes if not outcome.correct]
+    return Failures(
+        unexpected=tuple(o for o in incorrect if o.question.known_failure is None),
+        known=tuple(o for o in incorrect if o.question.known_failure is not None),
+    )
+
+
+def _summary(label: str, outcomes: Sequence[QuestionOutcome], k: int) -> Summary:
+    """Build one row from its outcomes.
+
+    Step 1: the facts of every answerable question; Q4 adds two, the 73x
+    claim and the ASTM D256 footnote.
+    Step 2: rates and the two MRRs over those facts; a dense rank past k
+    counts 0, so Q4's footnote at dense 8 adds nothing to the dense MRR.
+    Step 3: the gate's decisions, answered for positives, refused for
+    negatives.
+
+    Args:
+        label: The row's label.
+        outcomes: The outcomes the row covers.
+        k: How many results are printed.
+
+    Returns:
+        The row.
+    """
+    # Step 1: every fact of the row.
+    facts = list(chain.from_iterable(outcome.facts for outcome in outcomes))
+    # Step 2: where the facts were printed, and where cosine alone put them.
+    shown = [fact.found.rank for fact in facts if fact.found is not None]
+    dense = [
+        fact.dense_rank
+        for fact in facts
+        if fact.dense_rank is not None and fact.dense_rank <= k
+    ]
+    mrr = sum(1 / rank for rank in shown) / len(facts) if facts else None
+    dense_mrr = sum(1 / rank for rank in dense) / len(facts) if facts else None
+    # Step 3: the gate against the label.
+    positives = [o for o in outcomes if o.question.answerable]
+    negatives = [o for o in outcomes if not o.question.answerable]
+    return Summary(
+        label=label,
+        questions=len(outcomes),
+        facts_in_top_k=Rate(len(shown), len(facts)),
+        facts_at_1=Rate(shown.count(1), len(facts)),
+        mrr=mrr,
+        dense_mrr=dense_mrr,
+        answered=Rate(sum(o.answered for o in positives), len(positives)),
+        refused=Rate(sum(not o.answered for o in negatives), len(negatives)),
+    )
