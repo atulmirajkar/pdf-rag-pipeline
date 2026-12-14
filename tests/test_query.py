@@ -15,6 +15,8 @@ import query
 from catalog_rag.embedded import embed_chunks
 from catalog_rag.embeddings import Embedder
 from catalog_rag.pg_store import PgStore
+from catalog_rag.rerank import DEFAULT_RERANKER
+from catalog_rag.search import CANDIDATE_POOL
 from catalog_rag.store import StoreModel, StoreTables
 
 # Same dimension, different identity, like bge-small and e5-small.
@@ -65,9 +67,12 @@ def test_an_answer_prints_results_embedded_with_the_store_model(
 
     assert code == 0
     assert identities == [STORE_MODEL.identity]
-    assert out[0].startswith("1  5.00  ")
-    assert out[0].endswith(f"  p2  table_row  {VENT_CASEMENT_ID}")
-    assert out[1] == '   Vent Casement | Min. Width: 17-1/2" | Max. Width: 37-1/2"'
+    first = out.index("") + 1
+    assert out[first].startswith("#1  rerank 5.00  cosine ")
+    assert out[first].endswith(f"  p2  table_row  {VENT_CASEMENT_ID}")
+    assert (
+        out[first + 1] == '   Vent Casement | Min. Width: 17-1/2" | Max. Width: 37-1/2"'
+    )
 
 
 @pytest.mark.integration
@@ -76,7 +81,8 @@ def test_k_limits_the_results(
 ) -> None:
     _, out, _ = ask(capsys, "vent casement max width", "--table", filled, "-k", "1")
 
-    assert [line[:3] for line in out if line[:1].isdigit()] == ["1  "]
+    assert out[0] == "1 result, best first"
+    assert [line[:4] for line in out if line.startswith("#")] == ["#1  "]
 
 
 @pytest.mark.integration
@@ -245,3 +251,54 @@ def test_flags_of_the_other_store_are_usage_errors(argv: list[str]) -> None:
     with pytest.raises(SystemExit) as exit_info:
         query.main(argv)
     assert exit_info.value.code == 2
+
+
+def help_text(capsys: pytest.CaptureFixture[str]) -> str:
+    """The --help output with argparse's line wrapping undone."""
+    with pytest.raises(SystemExit) as exit_info:
+        query.main(["--help"])
+    assert exit_info.value.code == 0
+    return " ".join(capsys.readouterr().out.split())
+
+
+@pytest.mark.parametrize(
+    "default",
+    [
+        "results shown, 5 by default",
+        "the reranker's answer threshold, 3.5 by default",
+        "the store's chunk table, chunks by default",
+        "by default the model the Postgres store was built with, "
+        "and bge-small for --store memory",
+        "postgres by default",
+        "the docs folder for --store memory, docs/ by default",
+    ],
+)
+def test_help_states_each_default(
+    default: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert default in help_text(capsys)
+
+
+@pytest.mark.parametrize(
+    "shown",
+    [
+        'python query.py "Which product is FL 17355?" -k 3',
+        # The output is explained, so a reader knows what the two scores are.
+        "#1 rerank ",
+        "rerank: relevance scored by the cross-encoder",
+        "cosine: similarity of the question and chunk embeddings",
+    ],
+)
+def test_help_shows_examples_and_explains_the_output(
+    shown: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert shown in help_text(capsys)
+
+
+def test_help_numbers_follow_the_constants(capsys: pytest.CaptureFixture[str]) -> None:
+    # The module docstring is static text, so a changed threshold or pool
+    # size would leave --help explaining the old one.
+    shown = help_text(capsys)
+
+    assert f"the best scores {DEFAULT_RERANKER.min_score} or more" in shown
+    assert f"shortlisted the {CANDIDATE_POOL} nearest chunks" in shown

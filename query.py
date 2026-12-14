@@ -12,10 +12,23 @@ no model flag is needed; --embedding-model only checks that the store holds it.
 --store memory converts, chunks and embeds --docs in this process, with
 --embedding-model or bge-small, and answers as the Postgres store of the same
 chunks does; it is slow, since every file is converted on every call.
-Each result shows its rank, rerank score, cosine, source, page, kind and id,
-then its text, then the footnotes and table it needs, each with its own page.
 A question the documents do not answer prints "No relevant results" and exits
 0; a store that cannot be searched prints its one-line message and exits 1.
+
+An answer starts with a legend, then the results, best first, each with a
+header line such as:
+
+    #1  rerank 8.17  cosine 0.850  <source>  p2  table_row  <id>
+
+  rerank: relevance scored by the cross-encoder, which orders the results;
+          the question is answered when the best scores 3.5 or more, or when
+          an identifier in it, such as FL 17355, is among the results.
+  cosine: similarity of the question and chunk embeddings, which shortlisted
+          the 20 nearest chunks, plus every chunk holding such an identifier.
+  then the source PDF, the page, the chunk kind (body, table_row, footnote,
+  ...) and the chunk id.
+Under the header comes the chunk text, then the footnotes and table attached
+to it, each with its own citation; --json has the same response whole.
 """
 
 import argparse
@@ -36,7 +49,7 @@ from catalog_rag.output import response_json, text_lines
 from catalog_rag.pages import prepare_corpus
 from catalog_rag.pg_store import DATABASE_URL, PgStore, StoreUnavailableError
 from catalog_rag.registry import CONVERTERS, DEFAULT_CONVERTER
-from catalog_rag.rerank import CrossEncoderReranker
+from catalog_rag.rerank import DEFAULT_RERANKER, CrossEncoderReranker
 from catalog_rag.search import DEFAULT_K, QueryOptions, run_query
 from catalog_rag.store import (
     DEFAULT_TABLE,
@@ -203,7 +216,11 @@ def _store_embedder(store: PgStore, table: str, named: str | None) -> Embedder:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    # The whole module docstring is the help, so --help shows the examples
+    # and explains the two scores on each result, with its line breaks.
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument("question", help="the question, in quotes")
     parser.add_argument(
         "-k", type=int, default=DEFAULT_K, help=f"results shown, {DEFAULT_K} by default"
@@ -211,7 +228,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--min-score",
         type=float,
-        help="override the reranker's answer threshold, for experiments",
+        help="the reranker's answer threshold, "
+        f"{DEFAULT_RERANKER.min_score} by default; override it for experiments",
     )
     parser.add_argument(
         "--table", help=f"the store's chunk table, {DEFAULT_TABLE} by default"
@@ -220,7 +238,9 @@ def _parser() -> argparse.ArgumentParser:
         "--embedding-model",
         choices=sorted(MODELS),
         help="check that the Postgres store was built with this model, "
-        "or embed --docs with it for --store memory",
+        "or embed --docs with it for --store memory; by default the model the "
+        f"Postgres store was built with, and {DEFAULT_EMBEDDING_MODEL} for "
+        "--store memory",
     )
     parser.add_argument(
         "--json", action="store_true", help="print the whole response as JSON"
@@ -229,7 +249,8 @@ def _parser() -> argparse.ArgumentParser:
         "--store",
         choices=["postgres", "memory"],
         default="postgres",
-        help="the Postgres store filled by ingest.py, or --docs ingested now",
+        help="the Postgres store filled by ingest.py, or --docs ingested now, "
+        "postgres by default",
     )
     parser.add_argument(
         "--docs", type=Path, help="the docs folder for --store memory, docs/ by default"

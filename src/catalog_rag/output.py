@@ -22,10 +22,12 @@ _EXPANSION_TEXT_INDENT = "     "
 def text_lines(response: QueryResponse, threshold: float) -> list[str]:
     """Lay out a response as the lines `query.py` prints.
 
-    Each result is a header line, rank, rerank score, cosine, source, page,
-    kind and id, then its text indented, then each expansion with its own
-    citation and its text indented one step further.
-    Results are separated by a blank line.
+    A legend comes first, so a reader who never saw the code knows what the
+    two numbers on each result are.
+    Each result is then a header line, labelled rank, rerank score and cosine,
+    source, page, kind and id, then its text indented, then each expansion
+    with its own citation and its text indented one step further.
+    The legend and the results are separated by blank lines.
 
     Args:
         response: From `run_query`.
@@ -45,17 +47,47 @@ def text_lines(response: QueryResponse, threshold: float) -> list[str]:
             f"No relevant results (best match scored {response.best_score:.2f}, "
             f"threshold {threshold})."
         ]
-    lines: list[str] = []
+    lines = _legend(len(response.results), threshold)
     for result in response.results:
-        if lines:
-            lines.append("")
+        lines.append("")
         lines.extend(_result_lines(result))
     return lines
 
 
+def _legend(count: int, threshold: float) -> list[str]:
+    """Explain the scores once, above the results.
+
+    The rerank score is a raw cross-encoder logit, such as 8.17 for the
+    Defender double-hung row on the maximum-width question, so it has no
+    fixed range a reader could guess; the threshold gives it a scale.
+
+    Args:
+        count: The number of results shown.
+        threshold: The gate threshold the response was decided with.
+
+    Returns:
+        The legend lines, without line breaks.
+
+    Example:
+        >>> print(_legend(1, 3.5)[0])
+        1 result, best first
+    """
+    noun = "result" if count == 1 else "results"
+    return [
+        f"{count} {noun}, best first",
+        "  rerank: relevance scored by the cross-encoder, which orders the "
+        f"results (answer threshold {threshold})",
+        "  cosine: similarity of the question and chunk embeddings, which "
+        "shortlisted them",
+        "  indented under each result: its text, then the footnotes and table "
+        "attached to it",
+    ]
+
+
 def _result_lines(result: Result) -> list[str]:
     lines = [
-        f"{result.rank}  {result.rerank_score:.2f}  {result.vector_score:.3f}  "
+        f"#{result.rank}  rerank {result.rerank_score:.2f}  "
+        f"cosine {result.vector_score:.3f}  "
         f"{result.source}  p{result.page}  {result.kind}  {result.id}"
     ]
     lines.extend(_indented(result.text.splitlines(), _TEXT_INDENT))

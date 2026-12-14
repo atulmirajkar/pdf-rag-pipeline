@@ -94,16 +94,29 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--docs", type=Path, default=DEFAULT_DOCS)
+    # The whole module docstring is the help, so --help shows the examples
+    # and what a failed file or a refused write does, with its line breaks.
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument(
-        "--converter", choices=sorted(CONVERTERS), default=DEFAULT_CONVERTER
+        "--docs",
+        type=Path,
+        default=DEFAULT_DOCS,
+        help="the folder to ingest, docs/ by default",
+    )
+    parser.add_argument(
+        "--converter",
+        choices=sorted(CONVERTERS),
+        default=DEFAULT_CONVERTER,
+        help=f"the PDF converter, {DEFAULT_CONVERTER} by default",
     )
     parser.add_argument(
         "--embedding-model",
         choices=sorted(MODELS),
         default=DEFAULT_EMBEDDING_MODEL,
-        help="the model that sizes and embeds the chunks",
+        help="the model that sizes and embeds the chunks, "
+        f"{DEFAULT_EMBEDDING_MODEL} by default",
     )
     parser.add_argument(
         "--table", help=f"the store's chunk table, {DEFAULT_TABLE} by default"

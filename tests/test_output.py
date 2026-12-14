@@ -42,16 +42,40 @@ def table(rows: int) -> Expansion:
     )
 
 
-def test_a_result_shows_rank_both_scores_citation_and_indented_text() -> None:
-    assert text_lines(answered(CLAIM), 3.5)[:3] == [
-        f"1  7.59  0.809  {IMPERVIA}  p1  body  {IMPERVIA}::p1::body::1",
+def results_part(lines: list[str]) -> list[str]:
+    """Drop the legend and the blank line after it."""
+    return lines[lines.index("") + 1 :]
+
+
+def test_the_legend_names_the_count_and_explains_both_scores() -> None:
+    second = replace(CLAIM, rank=2, expansions=())
+
+    assert text_lines(answered(CLAIM, second), 3.5)[:5] == [
+        "2 results, best first",
+        "  rerank: relevance scored by the cross-encoder, which orders the "
+        "results (answer threshold 3.5)",
+        "  cosine: similarity of the question and chunk embeddings, which "
+        "shortlisted them",
+        "  indented under each result: its text, then the footnotes and table "
+        "attached to it",
+        "",
+    ]
+
+
+def test_the_legend_counts_a_single_result_in_the_singular() -> None:
+    assert text_lines(answered(CLAIM), 3.5)[0] == "1 result, best first"
+
+
+def test_a_result_shows_labelled_rank_scores_citation_and_indented_text() -> None:
+    assert results_part(text_lines(answered(CLAIM), 3.5))[:3] == [
+        f"#1  rerank 7.59  cosine 0.809  {IMPERVIA}  p1  body  {IMPERVIA}::p1::body::1",
         "   73x more impact resistant",
         "   than Andersen Fibrex",
     ]
 
 
 def test_an_expansion_shows_its_own_citation_one_step_further_in() -> None:
-    assert text_lines(answered(CLAIM), 3.5)[3:5] == [
+    assert results_part(text_lines(answered(CLAIM), 3.5))[3:5] == [
         f"   footnote  {IMPERVIA}  p3  {IMPERVIA}::p3::footnote::1",
         "     Footnote 2: Impact testing performance based on testing 10 samples "
         "of each material using ASTM D256, Method C.",
@@ -61,10 +85,10 @@ def test_an_expansion_shows_its_own_citation_one_step_further_in() -> None:
 def test_results_are_separated_by_a_blank_line() -> None:
     second = replace(CLAIM, rank=2, expansions=())
 
-    lines = text_lines(answered(CLAIM, second), 3.5)
+    lines = results_part(text_lines(answered(CLAIM, second), 3.5))
 
     assert lines[5] == ""
-    assert lines[6].startswith("2  7.59  0.809")
+    assert lines[6].startswith("#2  rerank 7.59  cosine 0.809  ")
 
 
 def test_a_table_up_to_the_limit_prints_whole() -> None:

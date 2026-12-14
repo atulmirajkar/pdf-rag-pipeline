@@ -14,6 +14,8 @@ python ingest.py                     # convert, chunk, embed and write docs/ int
 python query.py "What is the FL approval number for the Impervia sliding patio door?"
 python query.py --json "..."         # the whole response, with scores and attached footnotes and tables
 python query.py --store memory "..." # no database: ingests docs/ in the process, about 18 s per call
+python ingest.py --help              # every option with its default, and example commands
+python query.py --help               # the same, and what each part of a result means
 pytest                               # all tests; the Postgres ones skip when the database is down
 pytest -m e2e                        # only the answer key, end to end on the real models and Postgres
 ```
@@ -23,6 +25,30 @@ Measured on a clean clone: `pip install` 63 s, first ingest 59 s with the downlo
 Running `ingest.py` again writes the same 66 chunks and deletes nothing.
 `python screen.py` still works and fills the provided skeleton from the same package.
 `README.md` also shows how to run the same commands in Docker, with no local Python setup.
+
+### Reading a query result
+
+An answer starts with a legend, then the results, best first (the table under the first result is cut here):
+
+```
+$ python query.py "What is the maximum width of a Defender Series double-hung window?" -k 2
+2 results, best first
+  rerank: relevance scored by the cross-encoder, which orders the results (answer threshold 3.5)
+  cosine: similarity of the question and chunk embeddings, which shortlisted them
+  indented under each result: its text, then the footnotes and table attached to it
+
+#1  rerank 8.17  cosine 0.850  defender-series-vinyl-windows-spec-sheet.pdf  p2  table_row  defender-series-vinyl-windows-spec-sheet.pdf::p2::table_row::1
+   Double-Hung | Min. Width: 17.875" | Min. Height: 28.75" | Max. Width: 53.125" | Max. Height: 76" | ...
+   table  defender-series-vinyl-windows-spec-sheet.pdf  p2  defender-series-vinyl-windows-spec-sheet.pdf::p2::table::0
+     | Window Styles   | Min. Width   | Min. Height   | Max. Width   | ...
+
+#2  rerank 6.83  cosine 0.821  defender-series-vinyl-windows-spec-sheet.pdf  p2  table_row  defender-series-vinyl-windows-spec-sheet.pdf::p2::table_row::0
+   Single-Hung | Min. Width: 17.875" | Min. Height: 24.75" | Max. Width: 53.125" | Max. Height: 76" | ...
+```
+
+The rerank score is a raw cross-encoder logit with no fixed range, so only its order and the 3.5 threshold carry meaning.
+The cosine shows how the chunk entered the 20 candidates the reranker reads.
+Each header then names the source PDF, the page, the chunk kind and the chunk id.
 
 ## Pipeline
 

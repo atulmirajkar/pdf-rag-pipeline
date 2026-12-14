@@ -190,3 +190,30 @@ def test_dump_on_the_answer_key(capsys: pytest.CaptureFixture[str]) -> None:
     assert ["impervia-spec-sheet-pros.pdf", "2", "6", "12", "0", "1"] in [
         line.split() for line in err.splitlines()
     ]
+
+
+def help_text(capsys: pytest.CaptureFixture[str]) -> str:
+    """The --help output with argparse's line wrapping undone."""
+    with pytest.raises(SystemExit) as exit_info:
+        ingest.main(["--help"])
+    assert exit_info.value.code == 0
+    return " ".join(capsys.readouterr().out.split())
+
+
+@pytest.mark.parametrize(
+    "default",
+    [
+        "--docs DOCS the folder to ingest, docs/ by default",
+        "the PDF converter, docling by default",
+        "the model that sizes and embeds the chunks, bge-small by default",
+        "the store's chunk table, chunks by default",
+    ],
+)
+def test_help_states_each_default(
+    default: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert default in help_text(capsys)
+
+
+def test_help_shows_the_example_commands(capsys: pytest.CaptureFixture[str]) -> None:
+    assert "python ingest.py --rebuild --embedding-model e5-small" in help_text(capsys)
