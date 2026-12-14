@@ -22,11 +22,11 @@ Both modes print a count table per source and page on stderr.
 """
 
 import argparse
-import logging
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from catalog_rag.cli_logging import configure_logging
 from catalog_rag.dump import count_table, json_lines
 from catalog_rag.embedded import embed_chunks
 from catalog_rag.embeddings import DEFAULT_EMBEDDING_MODEL, MODELS, get_embedder
@@ -60,7 +60,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # it rebuilt the store.
     if args.dump_chunks and (args.table is not None or args.rebuild):
         parser.error("--dump-chunks writes nothing, it takes no --table or --rebuild")
-    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
+    configure_logging()
 
     embedder = get_embedder(args.embedding_model)
     try:

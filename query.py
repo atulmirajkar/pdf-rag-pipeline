@@ -37,6 +37,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from catalog_rag.cli_logging import configure_logging
 from catalog_rag.embedded import embed_chunks
 from catalog_rag.embeddings import (
     DEFAULT_EMBEDDING_MODEL,
@@ -81,7 +82,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
     _check_args(parser, args)
-    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
+    configure_logging()
 
     reranker = CrossEncoderReranker()
     try:
