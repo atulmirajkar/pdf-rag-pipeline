@@ -17,6 +17,7 @@ import pytest
 
 import ingest
 import query
+from catalog_rag import store_opening
 from catalog_rag.embeddings import Embedder, embedder_for_identity
 from catalog_rag.pg_store import PgStore, connect, drop_store
 from catalog_rag.rerank import CrossEncoderReranker
@@ -29,6 +30,7 @@ from catalog_rag.search import (
     run_query,
 )
 from catalog_rag.store import store_tables
+from catalog_rag.store_opening import open_store
 
 pytestmark = pytest.mark.e2e
 
@@ -225,7 +227,7 @@ PARITY_QUESTIONS = [
 
 def test_the_memory_store_answers_like_postgres(pipeline: Pipeline) -> None:
     # The same docs/ ingested in this process, as query.py --store memory does.
-    memory, embedder = query._memory_store(query.DEFAULT_DOCS, None)
+    memory, embedder = open_store("memory", None, None, None)
     assert embedder.identity == pipeline.embedder.identity
 
     for question in PARITY_QUESTIONS:
@@ -264,7 +266,7 @@ def test_an_e5_store_is_queried_with_e5_without_a_flag(
         asked.append(identity)
         return embedder_for_identity(identity)
 
-    monkeypatch.setattr(query, "embedder_for_identity", recording)
+    monkeypatch.setattr(store_opening, "embedder_for_identity", recording)
     try:
         argv = ["--table", tables.chunks, "--embedding-model", "e5-small"]
         assert ingest.main(argv) == 0

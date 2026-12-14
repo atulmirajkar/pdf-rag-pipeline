@@ -11,6 +11,7 @@ from ingest_fixtures import COLORS, write_docs
 import ingest
 import query
 import screen
+from catalog_rag import store_opening
 from catalog_rag.huggingface_download import ModelUnavailableError
 
 MESSAGE = (
@@ -25,25 +26,31 @@ def unavailable(*args: object) -> None:
     raise ModelUnavailableError(MESSAGE)
 
 
-# Each command line with the arguments that reach the corpus step.
-COMMANDS: list[tuple[ModuleType, Callable[[Path], list[str]]]] = [
-    (ingest, lambda docs: ["--docs", str(docs)]),
-    (query, lambda docs: ["--store", "memory", "--docs", str(docs), "colors?"]),
-    (screen, lambda docs: ["--docs", str(docs)]),
+# Each command line, the module whose corpus step it calls, and the arguments
+# that reach that step; query.py builds its memory store through store_opening.
+COMMANDS: list[tuple[ModuleType, ModuleType, Callable[[Path], list[str]]]] = [
+    (ingest, ingest, lambda docs: ["--docs", str(docs)]),
+    (
+        query,
+        store_opening,
+        lambda docs: ["--store", "memory", "--docs", str(docs), "colors?"],
+    ),
+    (screen, screen, lambda docs: ["--docs", str(docs)]),
 ]
 
 
 @pytest.mark.parametrize(
-    ("command", "argv"), COMMANDS, ids=["ingest", "query", "screen"]
+    ("command", "corpus_module", "argv"), COMMANDS, ids=["ingest", "query", "screen"]
 )
 def test_a_model_that_cannot_be_downloaded_is_one_line_and_exit_1(
     command: ModuleType,
+    corpus_module: ModuleType,
     argv: Callable[[Path], list[str]],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setattr(command, "prepare_corpus", unavailable)
+    monkeypatch.setattr(corpus_module, "prepare_corpus", unavailable)
     monkeypatch.setattr(query, "CrossEncoderReranker", FakeReranker)
     docs = write_docs(tmp_path, {"spec.md": COLORS})
 

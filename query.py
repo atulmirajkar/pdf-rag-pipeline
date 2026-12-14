@@ -32,41 +32,19 @@ to it, each with its own citation; --json has the same response whole.
 """
 
 import argparse
-import logging
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
 from catalog_rag.cli_logging import configure_logging
-from catalog_rag.embedded import embed_chunks
-from catalog_rag.embeddings import (
-    DEFAULT_EMBEDDING_MODEL,
-    MODELS,
-    Embedder,
-    embedder_for_identity,
-    get_embedder,
-)
+from catalog_rag.embeddings import DEFAULT_EMBEDDING_MODEL, MODELS
 from catalog_rag.huggingface_download import ModelUnavailableError
 from catalog_rag.output import response_json, text_lines
-from catalog_rag.pages import prepare_corpus
-from catalog_rag.pg_store import DATABASE_URL, PgStore, StoreUnavailableError
-from catalog_rag.registry import CONVERTERS, DEFAULT_CONVERTER
+from catalog_rag.pg_store import StoreUnavailableError
 from catalog_rag.rerank import DEFAULT_RERANKER, CrossEncoderReranker
 from catalog_rag.search import DEFAULT_K, QueryOptions, run_query
-from catalog_rag.store import (
-    DEFAULT_TABLE,
-    MemoryStore,
-    Store,
-    StoreMismatchError,
-    StoreModel,
-    empty_store_message,
-    mismatch_message,
-    unknown_model_message,
-)
-
-logger = logging.getLogger(__name__)
-
-DEFAULT_DOCS = Path(__file__).parent / "docs"
+from catalog_rag.store import DEFAULT_TABLE, StoreMismatchError
+from catalog_rag.store_opening import open_store
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -86,7 +64,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     reranker = CrossEncoderReranker()
     try:
-        store, embedder = _open_store(args)
+        store, embedder = open_store(
+            args.store, args.table, args.docs, args.embedding_model
+        )
         options = QueryOptions(args.k, args.min_score)
         response = run_query(args.question, store, embedder, reranker, options)
     except (StoreMismatchError, StoreUnavailableError, ModelUnavailableError) as err:
@@ -124,99 +104,6 @@ def _check_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> No
         parser.error("--table names a Postgres store, --store memory reads --docs")
     if args.store == "postgres" and args.docs is not None:
         parser.error("--docs is read with --store memory; ingest.py fills Postgres")
-
-
-def _open_store(args: argparse.Namespace) -> tuple[Store, Embedder]:
-    """Open the store the arguments name, with the embedder of its chunks.
-
-    Args:
-        args: The parsed arguments.
-
-    Returns:
-        The Postgres store and its recorded model, or a store of --docs
-        ingested in this process.
-
-    Raises:
-        StoreMismatchError: If the Postgres store is empty or holds another
-            model than --embedding-model.
-        StoreUnavailableError: If Postgres cannot be reached.
-        NotADirectoryError: If --docs is not a folder.
-    """
-    if args.store == "memory":
-        return _memory_store(args.docs or DEFAULT_DOCS, args.embedding_model)
-    table = args.table or DEFAULT_TABLE
-    store = PgStore(DATABASE_URL, table)
-    return store, _store_embedder(store, table, args.embedding_model)
-
-
-def _memory_store(docs: Path, named: str | None) -> tuple[Store, Embedder]:
-    """Convert, chunk and embed a docs folder into a store in this process.
-
-    The same steps as `ingest.py`, so the store holds the chunks a Postgres
-    store of the same folder holds, and answers alike.
-    A file that fails to convert or chunk is left out with a warning, as
-    `ingest.py` leaves it out.
-
-    Args:
-        docs: The docs root, such as docs/.
-        named: The --embedding-model given, None for bge-small.
-
-    Returns:
-        The store and the embedder its chunks were embedded with.
-
-    Raises:
-        NotADirectoryError: If docs is not a folder.
-    """
-    embedder = get_embedder(named or DEFAULT_EMBEDDING_MODEL)
-    corpus = prepare_corpus(docs, CONVERTERS[DEFAULT_CONVERTER], embedder)
-    for source in sorted(corpus.failed_sources):
-        logger.warning("left out %s, it failed to convert or chunk", source)
-    store = MemoryStore(
-        embed_chunks(corpus.records.chunks, embedder),
-        corpus.records.parents,
-        StoreModel(embedder.identity, embedder.dimension),
-    )
-    return store, embedder
-
-
-def _store_embedder(store: PgStore, table: str, named: str | None) -> Embedder:
-    """Return the embedder of the store's model, checking a named one agrees.
-
-    bge-small and e5-small both give 384 values, so a question embedded by the
-    other model would still be searched and match the wrong chunks; the store
-    records its model, and the question follows it.
-
-    Args:
-        store: The store to query.
-        table: Its chunk table, for the messages.
-        named: The --embedding-model given, None when not given.
-
-    Returns:
-        The embedder the store's chunks were embedded with.
-
-    Raises:
-        StoreMismatchError: If the store is empty or missing, holds a model
-            this code cannot reproduce, or another model than the one named.
-    """
-    identity = store.embedding_model()
-    if identity is None:
-        raise StoreMismatchError(empty_store_message(table, named))
-    try:
-        embedder = embedder_for_identity(identity)
-    except ValueError as err:
-        raise StoreMismatchError(unknown_model_message(table, identity, named)) from err
-    if named is None:
-        return embedder
-    wanted = get_embedder(named)
-    if wanted.identity != identity:
-        raise StoreMismatchError(
-            mismatch_message(
-                table,
-                StoreModel(identity, embedder.dimension),
-                StoreModel(wanted.identity, wanted.dimension),
-            )
-        )
-    return embedder
 
 
 def _parser() -> argparse.ArgumentParser:

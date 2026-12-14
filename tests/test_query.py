@@ -12,6 +12,7 @@ from test_search_run_query import CHUNKS, VENT_CASEMENT_ID
 
 import ingest
 import query
+from catalog_rag import store_opening
 from catalog_rag.embedded import embed_chunks
 from catalog_rag.embeddings import Embedder
 from catalog_rag.pg_store import PgStore
@@ -36,8 +37,8 @@ def identities(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         asked.append(identity)
         return STORE_MODEL
 
-    monkeypatch.setattr(query, "embedder_for_identity", for_identity)
-    monkeypatch.setattr(query, "get_embedder", EMBEDDERS.__getitem__)
+    monkeypatch.setattr(store_opening, "embedder_for_identity", for_identity)
+    monkeypatch.setattr(store_opening, "get_embedder", EMBEDDERS.__getitem__)
     monkeypatch.setattr(query, "CrossEncoderReranker", FakeReranker)
     return asked
 
@@ -166,7 +167,9 @@ def test_unreachable_postgres_is_one_line_and_exits_1(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Port 1 refuses at once, so no Postgres is needed to reach this message.
-    monkeypatch.setattr(query, "DATABASE_URL", "postgresql://postgres@localhost:1/x")
+    monkeypatch.setattr(
+        store_opening, "DATABASE_URL", "postgresql://postgres@localhost:1/x"
+    )
 
     code, out, err = ask(capsys, "vent casement")
 
