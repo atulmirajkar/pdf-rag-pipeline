@@ -1,0 +1,148 @@
+# Notes
+
+Retrieval over product spec-sheet PDFs: a question returns ranked chunks with source, page and score, or "No relevant results".
+Every choice below was measured on the two PDFs in `docs/` and on a local robustness corpus of 24 more public Pella PDFs (manuals, scanned sheets, near-duplicate editions; 331 pages in all, not included in the repository).
+
+## Running it
+
+```
+pip install -r requirements.txt
+docker compose up -d --wait
+python ingest.py                     # convert, chunk, embed and write docs/ into Postgres
+python query.py "What is the FL approval number for the Impervia sliding patio door?"
+python query.py --json "..."         # the whole response, with scores and attached footnotes and tables
+python query.py --store memory "..." # no database: ingests docs/ in the process, about 18 s per call
+pytest                               # all tests; the Postgres ones skip when the database is down
+pytest -m e2e                        # only the answer key, end to end on the real models and Postgres
+```
+
+The first run downloads about 650 MB of models from Hugging Face (Docling's layout models, the embedder and the reranker), after which everything runs offline on CPU.
+Measured on a clean clone: `pip install` 63 s, first ingest 59 s with the downloads and 16 s after, each `query.py` call about 5 s, most of it loading the two models.
+Running `ingest.py` again writes the same 66 chunks and deletes nothing.
+`python screen.py` still works and fills the provided skeleton from the same package.
+
+## Pipeline
+
+```mermaid
+flowchart LR
+    PDF --> Docling["Docling: markdown per page,<br/>OCR retry for pages without text"]
+    Docling --> Repairs["reading-order and<br/>marker repairs"]
+    Repairs --> Footnotes["link footnote markers<br/>to footnotes"]
+    Footnotes --> Chunks["chunks: sections, table rows,<br/>footnotes, table parents"]
+    Chunks --> Embed["bge-small-en-v1.5"]
+    Embed --> PG[("Postgres + pgvector")]
+    Q[question] --> Pool["dense top 20<br/>+ identifier lane"]
+    PG --> Pool
+    Pool --> Rerank["cross-encoder rerank"]
+    Rerank --> Gate{"best score >= 3.5<br/>or identifier in top 5"}
+    Gate -- no --> None["No relevant results"]
+    Gate -- yes --> Top["top 5 + their footnotes<br/>+ a table two results share"]
+```
+
+The code lives in `src/catalog_rag/`; `ingest.py`, `query.py` and `screen.py` are thin command lines over it.
+
+## Results
+
+Answer key on Postgres, from a clean clone:
+
+| Question | Expected | Rank of the expected chunk |
+|----------|----------|----------------------------|
+| Q1 air chambers | Defender p1 | 1 |
+| Q2 double-hung width | Defender p2, table row | 1 |
+| Q3 screen warning | Defender p1, footnote 4 | 1 |
+| Q4 73x and its test | Impervia p1 and p3 footnote 2 | 1 and 3, and footnote 2 is also attached under the rank-1 claim |
+| Q5 temperature range | Impervia p1 | 1 |
+| Q6 Easy-Slide and fold-away crank | Impervia p1 and p2 | 2 and 1 |
+| Q7 sliding patio door FL number | Impervia p2, table row | 1, with the two- and three-panel rows at 2 and 3 |
+| Q8 frame colors | both documents, p2 | Defender 1, Impervia 2 |
+| Negative: price per square foot | nothing | "No relevant results" (best score -0.65) |
+
+With the 24 extra PDFs ingested as well (5338 chunks), every answer-key fact is still in the top 5, with MRR 0.76 by fact.
+On 30 probe questions written for the larger corpus, the right chunk is in the top 5 for 15 of 19 answerable ones, and 9 of 11 unanswerable ones are refused.
+
+## Chunking
+
+**Docling converts, not pymupdf4llm.**
+Both were run on all 331 pages.
+pymupdf4llm interleaves the two halves of two-up pages (Defender p1 and p2, Impervia p2), so a paragraph ends up under the wrong heading.
+Docling reads each half in order, keeps grouped table headers and separates footnotes.
+Docling still reads a section header one band early on label-band layouts (44 headers on 33 pages), which put Impervia's frame colors under "Window Hardware" and lost Q8.
+A small repair moves such a header after the side content that ends above it, and turns colon headings such as `Solid-Color:` back into lines of their section.
+
+**One chunk per table row, every value labeled with its column.**
+Spec tables are the answer to most numeric questions (Q2, Q7), and a fixed-size window cuts a row away from its header.
+A row reads `Double-Hung | Min. Width: 17.875" | ... | Max. Width: 53.125" | ... | Performance Values - FL #: 17822, 17234, 17791, 18148`, so the grouped header `Performance Values` stays on its cells.
+Measured over 221 tables, 45 % of rows have an empty cell, so empty cells add nothing rather than `Max. Width: ` noise.
+Each table is also stored whole, not embedded, as a parent that a query attaches when two results come from the same table.
+A row longer than the model's window splits into column groups that repeat the row label; with bge-small that is 1 row of 4414.
+
+**Footnotes are their own chunks, linked to the claims that cite them.**
+The answers to Q3 and Q4 sit in small print, often on another page: Impervia's `73x more impact resistant` claim is on p1 and its test method, `ASTM D256, Method C`, is footnote 2 on p3.
+Each marker is removed from the text, so `37-1/2"8` embeds as `37-1/2"`, and is linked to the nearest footnote with its number: on the same page first, then up to two pages away.
+The claim's chunk keeps the footnote ids, and a query attaches the footnote under the claim.
+Inlining footnote text into the claim was measured and rejected: half the answer key's footnotes have no marker after conversion, so Q3 was lost, and `ASTM D256` would have been cited on p1 instead of p3, where the reader finds it.
+
+**Sections, not fixed windows, for body text.**
+Body text is split at headings, short sections merge with the next one, and long ones are cut only between paragraphs and list items, with no overlap.
+No paragraph or list item in the 331 pages is over the window, so there is no sentence splitting to get wrong.
+
+**The embedded text carries a context prefix, the stored text does not.**
+`impervia spec sheet pros | page 2 | Product Specifications | Sliding Patio Door (One Panel) | ...` tells the embedder which product a bare row belongs to, while results show the clean row.
+
+**Limits come from the model.**
+The chunk budget is the model's window minus its special tokens and document prefix, counted with its own tokenizer; switching to all-MiniLM-L6-v2, with half of bge-small's window, re-chunks `docs/` into more, smaller chunks.
+Text over the window raises instead of being silently truncated.
+
+**Ids are stable**: `<source>::p<page>::<kind>::<index>`, such as `impervia-spec-sheet-pros.pdf::p2::table_row::9`, with `source` the path under `docs/`, so two `spec.pdf` files in different folders cannot overwrite each other.
+
+## Retrieval
+
+**Dense search plus an identifier lane.**
+Questions with a number such as `FL 39352` or `12604` failed dense search: on the larger corpus it ranked the FL-number rows between 228 and 3180.
+A question token of 3 or more characters that holds a digit adds up to 20 rows containing it as a whole value: no digit may touch a digit end and no letter a letter end, so `1260` does not match `12604`, while `FL 26533` still matches the `fl26533` glued in one manual.
+Postgres full-text search was measured too and ranked the same rows 33 to 107, because its parser splits values such as `37-1/2`.
+
+**A cross-encoder reranks the pool** (`cross-encoder/ms-marco-MiniLM-L-6-v2`, Apache-2.0, pinned revision).
+Reranking raised MRR from 0.85 to 0.96 on `docs/`, and on the larger corpus it found 8 of 8 answer-key questions where dense search alone found 7.
+
+**A gate on the rerank score refuses unanswerable questions.**
+Cosine scores cannot: with bge-small the price question scored 0.747 while a correct answer scored 0.702.
+The rerank score separates them far better (AUC 0.98 against 0.88), and 3.5 sits halfway between the highest unanswerable score (2.48) and the weakest correct one (4.44) on the probe questions.
+A question whose identifier appears in the top 5 is answered regardless, because exact lookups score low but rank first.
+
+**No per-source cap and no duplicate merging.**
+A cap of 3 per source pushed Q4's footnote out of the top 5.
+Merging near-duplicate chunks across editions merged 13 of 55 pairs whose values differ, including two different sliding-window products, so every result keeps its own source and page.
+
+**Embedder: `BAAI/bge-small-en-v1.5`**, 384 dimensions, CPU, pinned revision.
+Four small models were compared; on the answer key all four rank the first fact of every question in their top 3, and bge-small ranks it first for all 8, so the answer key does not separate them and the default stays the cheapest strong one.
+
+## Storage
+
+- Postgres with pgvector, one `chunks` table and one `chunks_parents` table per store; `--table` selects another store, one per embedding model.
+- Exact cosine search, no vector index: 10 ms at 6609 chunks, and the default HNSW index dropped Q5's answer in 3 of 5 builds.
+- One transaction per ingest under an advisory lock: upsert on id, delete ids this run no longer produced (upsert alone left stale rows after re-chunking), and keep the rows of a file that failed to convert.
+- The model name and revision are stored on every row and checked on every write and query; mixing two models' vectors gives meaningless scores, so a mismatch is an error naming `--rebuild`.
+- A query's reads run in one read-only snapshot, so a concurrent ingest can never point a result at another chunk's footnote.
+- The same `Store` protocol has an in-memory implementation, so query logic is tested without a database and `--store memory` gives the same ranking.
+
+## Tradeoffs and known limits
+
+- **Scanned pages:** pages without a text layer are OCR'd and flagged `ocr: true`, but 13 % of numeric cells in OCR'd tables come out visibly broken, against 0 % on text pages.
+  Answers from those tables need a caveat, a better OCR engine, or a value check.
+- **Footnote markers inside some tables are lost by Docling**, so one row of a casement table in the larger corpus does not link its footnote 8.
+- **Each command reloads its libraries and models**, most of the 5 s a query takes; a long-lived service removes that.
+- **The evaluation set is small**: 9 answer-key questions and 30 probe questions.
+  The gate threshold and the embedder choice should be recalibrated on a larger, real question set.
+- **Lexical search is limited to identifiers.**
+  General keyword search (BM25) was left out because all of its measured gain came from identifier questions, which the lane already handles.
+- **Converter output depends on the platform**: Docling's raw markdown differs on Linux x86-64 for 2 of 5 pages, so its byte-level snapshot tests are opt-in, and the golden tests check content instead.
+
+## What I would improve next
+
+1. A larger evaluation set from real sales questions, including table questions on scanned sheets and more negatives, tracked as hit rate, MRR and latency on every change.
+2. A FastAPI service with `/query` and `/ingest`, models loaded once, request validation and structured errors.
+3. An answer step on Azure OpenAI through LangChain that cites the returned source and page and refuses when the gate refuses; Azure OpenAI embeddings behind the existing `Embedder` protocol with batching, retries and a dimension check.
+4. Recover footnote markers inside tables from the PDF's own text spans, where Docling drops them.
+5. Metadata filters by product line, and a preference for the newest edition when two documents disagree.
+6. Incremental ingest by content hash, an HNSW index once the corpus outgrows exact search, CI, a Dockerfile and deployment on Azure.
