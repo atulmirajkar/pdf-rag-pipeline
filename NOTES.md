@@ -90,7 +90,7 @@ Answer key on Postgres, from a clean clone:
 | Q1 air chambers                   | Defender p1                   | 1                                                               |
 | Q2 double-hung width              | Defender p2, table row        | 1                                                               |
 | Q3 screen warning                 | Defender p1, footnote 4       | 1                                                               |
-| Q4 73x and its test               | Impervia p1 and p3 footnote 2 | 1 and 3, and footnote 2 is also attached under the rank-1 claim |
+| Q4 73x and its test               | Impervia p1 and p3 footnote 2 | 1, with footnote 2 attached under results 1 and 2               |
 | Q5 temperature range              | Impervia p1                   | 1                                                               |
 | Q6 Easy-Slide and fold-away crank | Impervia p1 and p2            | 2 and 1                                                         |
 | Q7 sliding patio door FL number   | Impervia p2, table row        | 1, with the two- and three-panel rows at 2 and 3                |
@@ -233,10 +233,11 @@ Postgres full-text search was measured too and ranked the same rows 33 to 107, b
 **A cross-encoder reranks the pool** (`cross-encoder/ms-marco-MiniLM-L-6-v2`, Apache-2.0, pinned revision).
 Reranking raised MRR from 0.85 to 0.98 on the 22 facts of the evaluation set, and on the larger corpus it found 8 of 8 answer-key questions where dense search alone found 7.
 
-**A gate on the rerank score refuses unanswerable questions.**
+**A gate on the rerank score refuses most unanswerable questions.**
 Cosine scores cannot: with bge-small the price question scored 0.747 while a correct answer scored 0.728.
-The rerank score separates them far better (AUC 0.98 against 0.88), and 3.5 sits halfway between the highest unanswerable score (2.48) and the weakest correct one (4.44) on the probe questions.
-A question whose identifier appears in the top 5 is answered regardless, because exact lookups score low but rank first.
+The rerank score separates them far better (AUC 0.98 against 0.88), and 3.5 sits halfway between the strongest refused negative (2.48) and the weakest correct answer (4.44) on the probe questions.
+Two negatives still pass it, financing (6.17) and a door's weight (3.94), because the chunks they find are on topic; the evaluation above lists them as known failures.
+A question whose identifier appears in the results shown (the top 5 by default) is answered regardless, because exact lookups score low but rank first.
 
 **No per-source cap and no duplicate merging.**
 A cap of 3 per source pushed Q4's footnote out of the top 5.
