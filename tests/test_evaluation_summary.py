@@ -34,7 +34,7 @@ def outcome(
         for fact, rank, dense in facts
     )
     reason: GateReason = "score" if answered else "below threshold"
-    return QuestionOutcome(question, answered, reason, 5.0, False, fact_outcomes, 0.3)
+    return QuestionOutcome(question, answered, reason, 5.0, fact_outcomes, 0.3)
 
 
 # Measured on docs/: Q4's footnote is dense 8, Q6's Easy-Slide is shown 2nd,

@@ -65,7 +65,7 @@ REFUSED = QueryResponse(Q4.text, False, "below threshold", -0.65, ())
 
 
 def test_each_fact_gets_its_result_rank_and_dense_rank() -> None:
-    outcome = score_question(Q4, ANSWERED, Q4_POOL, False, 0.31)
+    outcome = score_question(Q4, ANSWERED, Q4_POOL, 0.31)
 
     assert outcome.facts == (
         FactOutcome(TESTED_73X, FoundAt(1, None), 1),
@@ -75,22 +75,21 @@ def test_each_fact_gets_its_result_rank_and_dense_rank() -> None:
 
 def test_a_fact_outside_the_pool_has_no_dense_rank() -> None:
     # Q4's ASTM D256 footnote is 8th; a pool of the first 5 leaves it out.
-    outcome = score_question(Q4, ANSWERED, Q4_POOL[:5], False, 0.31)
+    outcome = score_question(Q4, ANSWERED, Q4_POOL[:5], 0.31)
 
     assert outcome.facts[1].dense_rank is None
 
 
 def test_the_gate_decision_and_the_timing_are_kept() -> None:
-    outcome = score_question(Q4, ANSWERED, Q4_POOL, True, 0.31)
+    outcome = score_question(Q4, ANSWERED, Q4_POOL, 0.31)
 
     assert (
         outcome.question,
         outcome.answered,
         outcome.reason,
         outcome.best_score,
-        outcome.identifier_pass,
         outcome.seconds,
-    ) == (Q4, True, "score", 7.59, True, 0.31)
+    ) == (Q4, True, "score", 7.59, 0.31)
 
 
 # Result 1 without its footnote: the 73x claim is shown, the test method not.
@@ -116,6 +115,6 @@ CLAIM_ONLY = QueryResponse(
 def test_correct_means_answered_with_every_fact_or_refused(
     question: GoldenQuestion, response: QueryResponse, correct: bool
 ) -> None:
-    outcome: QuestionOutcome = score_question(question, response, Q4_POOL, False, 0.3)
+    outcome: QuestionOutcome = score_question(question, response, Q4_POOL, 0.3)
 
     assert outcome.correct is correct

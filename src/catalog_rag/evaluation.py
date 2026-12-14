@@ -40,20 +40,15 @@ class QuestionOutcome:
     Attributes:
         question: The golden question.
         answered: The gate's decision.
-        reason: Why, from the gate: "score", "identifier" or "below
-            threshold".
+        reason: Why, from the gate: "score" when the best rerank score
+            reaches the threshold; "identifier" when it does not, but one of
+            the top results holds the question's identifier, an exact code
+            or value such as an FL number (17355), a U-factor range
+            (0.15-0.47) or a test code (D256), because the reranker scores a
+            bare number low: X2 "Which product is FL 17355?" scores 0.65, yet
+            the Defender Sliding row with FL 17355 ranks first; "below
+            threshold" when neither holds.
         best_score: The best rerank score, such as 6.17 for N5 financing.
-        identifier_pass: Whether the gate's second rule alone answers it.
-            An identifier is an exact code or value written in the question,
-            such as an FL number (17355), a U-factor range (0.15-0.47) or a
-            test code (D256).
-            The gate answers when the best rerank score reaches the
-            threshold, or, failing that, when one of the top results holds
-            the question's identifier as a whole value, because the reranker
-            scores a bare number low: X2 "Which product is FL 17355?" scores
-            0.65, yet the Defender Sliding row with FL 17355 ranks first.
-            True means the second rule answers it at any threshold, so the
-            gate sweep keeps X1 to X3 answered.
         facts: One outcome per labelled fact, empty for a negative.
         seconds: The wall time of the query.
     """
@@ -62,7 +57,6 @@ class QuestionOutcome:
     answered: bool
     reason: GateReason
     best_score: float
-    identifier_pass: bool
     facts: tuple[FactOutcome, ...]
     seconds: float
 
@@ -84,7 +78,6 @@ def score_question(
     question: GoldenQuestion,
     response: QueryResponse,
     pool: Sequence[SearchResult],
-    identifier_pass: bool,
     seconds: float,
 ) -> QuestionOutcome:
     """Score one question from its query response and its candidate pool.
@@ -94,10 +87,6 @@ def score_question(
         response: What run_query returned for it.
         pool: The candidate pool ordered by cosine, as `candidates` returns
             it, for the dense ranks.
-        identifier_pass: Whether the gate answers it because a top result
-            holds the question's exact code or value, such as FL 17355,
-            whatever the score; the runner reads it from a run_query with an
-            unreachable threshold, where only that rule can answer.
         seconds: The wall time of the run_query call.
 
     Returns:
@@ -112,7 +101,6 @@ def score_question(
         response.answered,
         response.reason,
         response.best_score,
-        identifier_pass,
         facts,
         seconds,
     )
