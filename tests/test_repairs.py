@@ -8,6 +8,7 @@ import pytest
 
 from catalog_rag.repairs import (
     collapse_dot_leaders,
+    demote_colon_headings,
     rejoin_split_compounds,
     remove_back_cover_lines,
     remove_control_characters,
@@ -105,3 +106,38 @@ def test_remove_back_cover_lines(markdown: str, expected: str) -> None:
 )
 def test_rejoin_split_compounds(markdown: str, expected: str) -> None:
     assert rejoin_split_compounds(markdown) == expected
+
+
+@pytest.mark.parametrize(
+    ("markdown", "expected"),
+    [
+        # Impervia p2: list labels Docling marks as headings.
+        ("## Solid-Color:\n\nWhite\n\nBrown", "Solid-Color:\n\nWhite\n\nBrown"),
+        ("## Color-Matched Finishes:", "Color-Matched Finishes:"),
+        # A footnote marker after the colon, spaced or not, stays as printed:
+        # Impervia p2, ProDealer p16, Encompass p1.
+        ("## Additional Finish: 16", "Additional Finish: 16"),
+        ("## Dual-Color Frame:1", "Dual-Color Frame:1"),
+        (
+            "## Available in these window & patio door styles 1 :",
+            "Available in these window & patio door styles 1 :",
+        ),
+        ("## Dual-Color Exterior: <sup>3</sup>", "Dual-Color Exterior: <sup>3</sup>"),
+        # Note lead-ins in the 250 Series manuals are labels too.
+        ("## Egress Notes:", "Egress Notes:"),
+        ("### KEY:", "KEY:"),
+        # Real section headings stay headings.
+        ("## Color & Finishes", "## Color & Finishes"),
+        ("## Screens 4", "## Screens 4"),
+        # A colon inside the heading is not a label's colon.
+        ("## Note: sizes vary", "## Note: sizes vary"),
+        # A body line ending in a colon is not a heading.
+        (
+            "Available in these window styles:",
+            "Available in these window styles:",
+        ),
+        ('| Max. Width: | 37-1/2" |', '| Max. Width: | 37-1/2" |'),
+    ],
+)
+def test_demote_colon_headings(markdown: str, expected: str) -> None:
+    assert demote_colon_headings(markdown) == expected

@@ -80,12 +80,11 @@ ANSWER_KEY: dict[str, tuple[str, tuple[Fact, ...]]] = {
     ),
     "Q8": (
         "Compare the solid frame colors offered by Defender Series and Impervia.",
-        (Fact(DEFENDER, 2, "Bronze"),),
+        # "Brown" alone also matches Impervia's hardware finishes on the same
+        # page, so Impervia's fact is a phrase only the frame color list holds.
+        (Fact(DEFENDER, 2, "Bronze"), Fact(IMPERVIA, 2, "Brown Exterior")),
     ),
 }
-# "Brown" alone also matches Impervia's hardware finishes on the same page,
-# so the fact is a phrase only the frame color list holds.
-Q8_IMPERVIA_COLORS = Fact(IMPERVIA, 2, "Brown Exterior")
 NEGATIVE = "What does a Defender Series window cost per square foot?"
 
 
@@ -159,18 +158,6 @@ def test_the_answer_key_question_is_answered_with_its_facts(
     assert missing == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Docling reads the Color & Finishes and Window Hardware columns of "
-    "Impervia page 2 interleaved, so the frame color list is merged with the "
-    "Easy-Slide paragraph and ranks 25th dense, outside the candidate pool",
-)
-def test_q8_names_the_impervia_colors(pipeline: Pipeline) -> None:
-    response = pipeline.ask(ANSWER_KEY["Q8"][0])
-
-    assert fact_rank(response, Q8_IMPERVIA_COLORS) is not None
-
-
 def test_q8_cites_both_documents(pipeline: Pipeline) -> None:
     response = pipeline.ask(ANSWER_KEY["Q8"][0])
 
@@ -223,8 +210,7 @@ def test_harness_reports_hit_rate_and_mrr(pipeline: Pipeline) -> None:
     lines.append(f"facts in the top {K}: {hits}/{len(reciprocal)}, MRR {mrr:.2f}")
     print("\n" + "\n".join(lines))
 
-    # Without the Q8 Impervia fact, an expected failure above, every fact is
-    # found: MRR 0.95, measured.
+    # Every fact is found; Q8's Impervia colors rank 2nd, measured.
     assert hits == len(reciprocal)
     assert mrr >= 0.9
 

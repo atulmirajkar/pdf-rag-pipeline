@@ -78,6 +78,21 @@ def test_post_process_rejoins_split_compounds() -> None:
     )
 
 
+def test_post_process_turns_colon_headings_into_lines() -> None:
+    # Impervia p2: the frame color label belongs to the section above it.
+    page = PageMarkdown(
+        page_number=2,
+        markdown="## Color & Finishes\n\nFrame Colors\n\n## Solid-Color:\n\nWhite",
+        ocr=False,
+    )
+
+    processed = DoclingConverter().post_process(page)
+
+    assert processed.markdown == (
+        "## Color & Finishes\n\nFrame Colors\n\nSolid-Color:\n\nWhite"
+    )
+
+
 def test_registry_import_does_not_import_docling() -> None:
     # Importing Docling takes about 2 seconds, so it waits until a conversion.
     code = "import sys, catalog_rag.registry; print('docling' in sys.modules)"

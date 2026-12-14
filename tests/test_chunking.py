@@ -261,3 +261,14 @@ def test_impervia_page_2_merges_its_short_sections() -> None:
         "energy efficiency."
     )
     assert all(chunk.text for chunk in chunks)
+
+
+def test_impervia_frame_colors_stay_under_color_and_finishes() -> None:
+    chunks = body_chunks(split_sections(linked_body(IMPERVIA, 2)), BGE_SMALL)
+    # `Solid-Color:` and `Dual-Color:` are lines of `Color & Finishes`, so
+    # the color lists no longer merge forward into the Easy-Slide paragraph.
+    colors = next(chunk for chunk in chunks if "Solid-Color:" in chunk.text)
+    assert colors.section is not None
+    assert colors.section.endswith("Color & Finishes")
+    assert "White Interior with Brown Exterior" in colors.text
+    assert "Easy-Slide" not in colors.text

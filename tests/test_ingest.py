@@ -162,7 +162,7 @@ def test_dump_on_the_answer_key(capsys: pytest.CaptureFixture[str]) -> None:
         "impervia-spec-sheet-pros.pdf",
     }
     assert not any(r["metadata"]["ocr"] for r in records if r["record"] == "chunk")
-    # Impervia p2: 7 body chunks, the 12 rows of its table and the table.
-    assert ["impervia-spec-sheet-pros.pdf", "2", "7", "12", "0", "1"] in [
+    # Impervia p2: 6 body chunks, the 12 rows of its table and the table.
+    assert ["impervia-spec-sheet-pros.pdf", "2", "6", "12", "0", "1"] in [
         line.split() for line in err.splitlines()
     ]

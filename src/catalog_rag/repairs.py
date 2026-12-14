@@ -19,6 +19,12 @@ _BACK_COVER_LINE = re.compile(
 )
 # A capitalized word, a hyphen, a space and another capitalized word.
 _SPLIT_COMPOUND = re.compile(r"\b([A-Z][a-z]+)- (?=[A-Z][a-z])")
+# A heading whose text ends in a colon, optionally followed by a footnote
+# marker, plain or in <sup>, such as `## Additional Finish: 16`.
+_COLON_HEADING = re.compile(
+    r"^#+[ \t]+(.*:[ \t]*(?:<sup>[^<]*</sup>|\d+(?:[ \t]*,[ \t]*\d+)*)?)[ \t]*$",
+    re.MULTILINE,
+)
 
 
 def remove_control_characters(markdown: str) -> str:
@@ -93,3 +99,30 @@ def rejoin_split_compounds(markdown: str) -> str:
         '| Double-Hung | 17.875 |'
     """
     return _SPLIT_COMPOUND.sub(r"\1-", markdown)
+
+
+def demote_colon_headings(markdown: str) -> str:
+    r"""Turn a heading that ends in a colon into a plain line of text.
+
+    Docling marks list labels as headings, such as `## Solid-Color:` above
+    `White`, `Brown`, `Black` on Impervia page 2.
+    As headings they start sections of their own, too short to stand alone,
+    so the color list merged forward into the Easy-Slide paragraph of the next
+    section; as lines they stay with `Color & Finishes`, the section they
+    belong to.
+    Over the answer key and 24 extra Pella PDFs, all 134 such headings are
+    option labels (`Color-Matched Finishes:`, `Finishes:`) or note lead-ins
+    (`Egress Notes:`, `KEY:`), none a section of its own.
+    A footnote marker after the colon stays as printed.
+
+    Args:
+        markdown: One page's markdown.
+
+    Returns:
+        The markdown with those headings written as lines.
+
+    Example:
+        >>> demote_colon_headings("## Color & Finishes\n\n## Solid-Color:\n\nWhite")
+        '## Color & Finishes\n\nSolid-Color:\n\nWhite'
+    """
+    return _COLON_HEADING.sub(r"\1", markdown)

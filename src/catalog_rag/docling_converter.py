@@ -35,6 +35,8 @@ and 24 extra Pella PDFs found:
 - Dot leaders in manuals' tables of contents, over a hundred dots per line.
 - "See back cover for disclosures" lines on two spec sheets.
 - Compounds split by a line break inside a table cell, `Double- Hung`.
+- List labels marked as headings, such as `## Solid-Color:` above the
+  Impervia frame colors, written as plain lines.
 
 Before the export, a section header that Docling reads one band early in a
 label-band layout moves after the items beside the label above it, so on
@@ -51,6 +53,7 @@ from catalog_rag.convert import PageMarkdown, convert_with_ocr_retry
 from catalog_rag.docling_reading_order import Box, label_band_order
 from catalog_rag.repairs import (
     collapse_dot_leaders,
+    demote_colon_headings,
     rejoin_split_compounds,
     remove_back_cover_lines,
     remove_control_characters,
@@ -140,7 +143,11 @@ class DoclingConverter:
         return replace(page, markdown=markdown)
 
     def post_process(self, page: PageMarkdown) -> PageMarkdown:
-        """Rejoin compounds split by a line break, such as `Double- Hung`.
+        """Repair compounds and the headings Docling gives list labels.
+
+        Rejoins compounds split by a line break, such as `Double- Hung`, and
+        writes a heading that ends in a colon, such as `## Solid-Color:`, as a
+        plain line of the section above it.
 
         Args:
             page: A page from `clean`.
@@ -148,7 +155,8 @@ class DoclingConverter:
         Returns:
             The page with its markdown repaired.
         """
-        return replace(page, markdown=rejoin_split_compounds(page.markdown))
+        markdown = rejoin_split_compounds(page.markdown)
+        return replace(page, markdown=demote_colon_headings(markdown))
 
     def _document_converter(self, ocr: bool) -> "DocumentConverter":
         # Building a DocumentConverter loads Docling's models, which takes seconds.
