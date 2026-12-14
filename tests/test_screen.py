@@ -34,13 +34,19 @@ def test_embed_texts_with_the_real_default_model() -> None:
 DOCS = Path(__file__).parent.parent / "docs"
 
 
-@pytest.fixture
-def embedder(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeEmbedder]:
-    """A fake default embedder with bge-small's window, and an empty store."""
-    fake = FakeEmbedder(window=510)
-    monkeypatch.setattr(screen, "get_embedder", lambda: fake)
+@pytest.fixture(autouse=True)
+def empty_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start every test from an empty store, whatever ran before it."""
     monkeypatch.setattr(screen, "STORE", [])
     monkeypatch.setattr(screen, "PARENTS", {})
+    monkeypatch.setattr(screen, "FAILED_SOURCES", set())
+
+
+@pytest.fixture
+def embedder(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeEmbedder]:
+    """A fake default embedder with bge-small's window."""
+    fake = FakeEmbedder(window=510)
+    monkeypatch.setattr(screen, "get_embedder", lambda: fake)
     yield fake
 
 
@@ -131,3 +137,52 @@ def test_ingest_on_the_answer_key(embedder: FakeEmbedder) -> None:
     }
     assert all(len(chunk.embedding) == 8 for chunk in screen.STORE)
     assert len(screen.PARENTS) == 2
+
+
+# Not UTF-8, so the loader leaves the file out, as it would a damaged PDF.
+UNREADABLE = b"## Colors\n\nWhite \xff\n"
+
+
+def test_main_exits_0_when_every_file_is_ingested(
+    tmp_path: Path, embedder: FakeEmbedder, capsys: pytest.CaptureFixture[str]
+) -> None:
+    docs = write_docs(tmp_path, {"dealer-a/spec.md": COLORS})
+
+    assert screen.main(["--docs", str(docs)]) == 0
+    assert "failed:" not in capsys.readouterr().err
+
+
+def test_main_exits_1_and_names_each_failed_file(
+    tmp_path: Path, embedder: FakeEmbedder, capsys: pytest.CaptureFixture[str]
+) -> None:
+    docs = write_docs(
+        tmp_path, {"dealer-a/spec.md": UNREADABLE, "warranty.md": WARRANTY}
+    )
+
+    assert screen.main(["--docs", str(docs)]) == 1
+    captured = capsys.readouterr()
+    # The readable file is still ingested and displayed.
+    assert "warranty.md::p1::body::0" in captured.out
+    assert "failed: dealer-a/spec.md" in captured.err.splitlines()
+
+
+def test_a_failed_file_with_no_previous_chunks_is_not_reported_as_kept(
+    tmp_path: Path, embedder: FakeEmbedder, caplog: pytest.LogCaptureFixture
+) -> None:
+    screen.ingest(write_docs(tmp_path, {"spec.md": UNREADABLE}))
+
+    assert {"spec.md"} == screen.FAILED_SOURCES
+    assert "Kept" not in caplog.text
+
+
+def test_a_failed_file_reports_how_many_previous_chunks_it_kept(
+    tmp_path: Path, embedder: FakeEmbedder, caplog: pytest.LogCaptureFixture
+) -> None:
+    docs = write_docs(tmp_path, {"dealer-a/spec.md": COLORS})
+    screen.ingest(docs)
+    previous = len(screen.STORE)
+    (docs / "dealer-a/spec.md").write_bytes(UNREADABLE)
+
+    screen.ingest(docs)
+
+    assert f"Kept {previous} previous chunks of dealer-a/spec.md" in caplog.text

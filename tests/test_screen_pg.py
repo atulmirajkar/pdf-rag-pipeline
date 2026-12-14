@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from fakes import FakeEmbedder
+from ingest_fixtures import COLORS, write_docs
 from store_records import BGE_SMALL, E5_SMALL, rows, table
 
 import screen
@@ -145,3 +146,47 @@ def test_main_keeps_a_failed_files_rows_in_postgres(
 
     assert screen.pg_load(pg_database) == first
     assert PgStore(pg_database).get_parent("dealer-a/spec.md::p1::table::0")
+
+
+@pytest.fixture
+def main_on(
+    pg_database: str, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[FakeEmbedder]:
+    """Point `screen.main` at the test's database, with a fake embedder."""
+    fake = FakeEmbedder(window=510)
+    monkeypatch.setattr(screen, "get_embedder", lambda: fake)
+    monkeypatch.setattr(screen, "DATABASE_URL", pg_database)
+    monkeypatch.setattr(screen, "STORE", [])
+    monkeypatch.setattr(screen, "PARENTS", {})
+    monkeypatch.setattr(screen, "FAILED_SOURCES", set())
+    yield fake
+
+
+def test_main_prints_what_the_postgres_write_did(
+    tmp_path: Path, main_on: FakeEmbedder, capsys: pytest.CaptureFixture[str]
+) -> None:
+    docs = write_docs(tmp_path, {"dealer-a/spec.md": COLORS})
+
+    assert screen.main(["--docs", str(docs), "--store", "postgres"]) == 0
+
+    out = capsys.readouterr().out
+    assert (
+        f"store chunks: wrote {len(screen.STORE)} chunks and 1 parent, "
+        "deleted 0 chunks and 0 parents"
+    ) in out
+
+
+def test_main_says_nothing_was_written_when_no_chunk_was_built(
+    tmp_path: Path,
+    main_on: FakeEmbedder,
+    capsys: pytest.CaptureFixture[str],
+    pg_database: str,
+) -> None:
+    docs = write_docs(tmp_path, {"spec.md": b"## Colors\n\nWhite \xff\n"})
+
+    assert screen.main(["--docs", str(docs), "--store", "postgres"]) == 1
+
+    out = capsys.readouterr().out
+    assert "Nothing written to Postgres: no chunks were built." in out
+    assert "Saved" not in out
+    assert screen.pg_load(pg_database) == []

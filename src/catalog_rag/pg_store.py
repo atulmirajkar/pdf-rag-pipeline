@@ -81,6 +81,33 @@ class SyncReport:
     parents_deleted: int
     model: StoreModel
 
+    def summary(self, table: str) -> str:
+        """Describe the write in the one line the command lines print.
+
+        Args:
+            table: The store's chunk table, such as "chunks".
+
+        Returns:
+            The summary line.
+
+        Example:
+            >>> report = SyncReport(61, 1, 0, 2, StoreModel("bge-small@5c38ec7", 384))
+            >>> print(report.summary("chunks"))  # doctest: +NORMALIZE_WHITESPACE
+            store chunks: wrote 61 chunks and 1 parent,
+            deleted 0 chunks and 2 parents, model bge-small@5c38ec7 vector(384)
+        """
+        return (
+            f"store {table}: wrote {_count(self.chunks_written, 'chunk')} and "
+            f"{_count(self.parents_written, 'parent')}, deleted "
+            f"{_count(self.chunks_deleted, 'chunk')} and "
+            f"{_count(self.parents_deleted, 'parent')}, model "
+            f"{self.model.identity} vector({self.model.dimension})"
+        )
+
+
+def _count(number: int, noun: str) -> str:
+    return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
+
 
 class _ChunkRow(NamedTuple):
     """Parameters for a chunk upsert, in SQL placeholder order."""

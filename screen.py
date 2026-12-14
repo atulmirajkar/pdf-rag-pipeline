@@ -13,13 +13,18 @@ Run
     python screen.py --full           # show full chunk text and all vector values
     python screen.py --store postgres # also persist to / read back from pgvector
                                       # (start it first: docker compose up -d --wait)
+
+A file that fails to load or chunk is named on stderr as "failed: <source>"
+and the run exits 1, while the other files are still ingested and displayed.
 """
 
 from __future__ import annotations
 
 import argparse
 import logging
-from collections.abc import Iterable, Set
+import sys
+from collections import Counter
+from collections.abc import Iterable, Sequence, Set
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -28,9 +33,9 @@ from catalog_rag import convert
 from catalog_rag.embedded import embed_chunks
 from catalog_rag.embeddings import get_embedder
 from catalog_rag.pages import chunk_document, prepare_corpus
-from catalog_rag.pg_store import DATABASE_URL, PgStore
+from catalog_rag.pg_store import DATABASE_URL, PgStore, SyncReport
 from catalog_rag.registry import CONVERTERS, DEFAULT_CONVERTER
-from catalog_rag.store import StoreModel
+from catalog_rag.store import DEFAULT_TABLE, StoreModel
 from catalog_rag.tables import TableParent
 
 logger = logging.getLogger(__name__)
@@ -216,11 +221,16 @@ def ingest(docs_dir: Path) -> None:
     embedder = get_embedder()
     corpus = prepare_corpus(docs_dir, CONVERTERS[DEFAULT_CONVERTER], embedder)
     failed = corpus.failed_sources
-    for source in sorted(failed):
-        logger.warning("Kept the previous chunks of %s, it failed to ingest", source)
-
     records = embed_chunks(corpus.records.chunks, embedder)
     kept = [chunk for chunk in STORE if chunk.metadata["source"] in failed]
+    # Only a file ingested earlier in this process has chunks to keep: in a
+    # fresh `python screen.py` a failing broken.pdf keeps none, and the loader
+    # has already logged its failure.
+    kept_counts = Counter(chunk.metadata["source"] for chunk in kept)
+    for source, count in sorted(kept_counts.items()):
+        logger.warning(
+            "Kept %d previous chunks of %s, it failed to ingest", count, source
+        )
     STORE[:] = kept + [
         Chunk(
             id=record.id,
@@ -301,7 +311,7 @@ def pg_save(
     url: str = DATABASE_URL,
     parents: Iterable[TableParent] = (),
     failed_sources: Set[str] = frozenset(),
-) -> None:
+) -> SyncReport | None:
     """Write ``chunks`` into the Postgres store ``chunks``, as ``ingest.py`` does.
 
     One checked transaction, so the skeleton and the ingest command share one
@@ -317,6 +327,10 @@ def pg_save(
         failed_sources: Sources whose previous rows stay, such as
             ``FAILED_SOURCES``.
 
+    Returns:
+        What the write did, or None when there were no chunks and nothing was
+        written, such as when the only file, broken.pdf, failed to load.
+
     Raises:
         ValueError: If the first chunk names no embedding model, or two chunks
             or parents share an id.
@@ -327,12 +341,12 @@ def pg_save(
     # No chunk names a model to check the store against, so nothing is
     # written, as the provided function did.
     if not chunks:
-        return
+        return None
     first = chunks[0]
     identity = first.metadata.get("embedding_model")
     if not isinstance(identity, str):
         raise ValueError(f"chunk {first.id} names no embedding model")
-    PgStore(url).sync(
+    return PgStore(url).sync(
         chunks,
         list(parents),
         StoreModel(identity, len(first.embedding)),
@@ -366,8 +380,16 @@ def pg_load(url: str = DATABASE_URL) -> list[Chunk]:
 # --------------------------------------------------------------------------- #
 # Entry point
 # --------------------------------------------------------------------------- #
-def main() -> None:
-    """Ingest the docs folder, optionally persist to Postgres, and display the store."""
+def main(argv: Sequence[str] | None = None) -> int:
+    """Ingest the docs folder, optionally persist to Postgres, and display the store.
+
+    Args:
+        argv: Arguments without the program name, or None for sys.argv.
+
+    Returns:
+        0 when every file was ingested, 1 when a file was left out; the
+        other files are still ingested, saved and displayed.
+    """
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument(
         "--docs",
@@ -384,16 +406,23 @@ def main() -> None:
         default="memory",
         help="memory (default) or also persist to pgvector",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     ingest(args.docs)
     if args.store == "postgres":
-        pg_save(STORE, DATABASE_URL, PARENTS.values(), FAILED_SOURCES)
-        print(f"Saved {len(STORE)} chunks to Postgres; displaying rows read back.")
+        report = pg_save(STORE, DATABASE_URL, PARENTS.values(), FAILED_SOURCES)
+        if report is None:
+            print("Nothing written to Postgres: no chunks were built.")
+        else:
+            print(report.summary(DEFAULT_TABLE))
+        print("Displaying the rows read back from Postgres.")
         display_store(pg_load(DATABASE_URL), full=args.full)
     else:
         display_store(full=args.full)
+    for source in sorted(FAILED_SOURCES):
+        print(f"failed: {source}", file=sys.stderr)
+    return 1 if FAILED_SOURCES else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

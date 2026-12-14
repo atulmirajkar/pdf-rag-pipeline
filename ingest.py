@@ -34,7 +34,6 @@ from catalog_rag.pg_store import (
     PgStore,
     StoreBusyError,
     StoreUnavailableError,
-    SyncReport,
 )
 from catalog_rag.registry import CONVERTERS, DEFAULT_CONVERTER
 from catalog_rag.store import DEFAULT_TABLE, StoreMismatchError, StoreModel
@@ -87,7 +86,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             # "docker compose up -d --wait", so a traceback adds nothing.
             print(err, file=sys.stderr)
             return 1
-        print(summary(table, report), file=sys.stderr)
+        print(report.summary(table), file=sys.stderr)
     for source in sorted(failed):
         print(f"failed: {source}", file=sys.stderr)
     return 1 if failed else 0
@@ -132,35 +131,6 @@ def _parser() -> argparse.ArgumentParser:
         help="print chunks and parents as JSON lines, embedding and writing nothing",
     )
     return parser
-
-
-def summary(table: str, report: SyncReport) -> str:
-    """Describe one write in a line, printed on stderr after the count table.
-
-    Args:
-        table: The store's chunk table, such as "chunks".
-        report: What the write did.
-
-    Returns:
-        The summary line.
-
-    Example:
-        >>> report = SyncReport(61, 1, 0, 2, StoreModel("bge-small@5c38ec7", 384))
-        >>> print(summary("chunks", report))  # doctest: +NORMALIZE_WHITESPACE
-        store chunks: wrote 61 chunks and 1 parent,
-        deleted 0 chunks and 2 parents, model bge-small@5c38ec7 vector(384)
-    """
-    return (
-        f"store {table}: wrote {_count(report.chunks_written, 'chunk')} and "
-        f"{_count(report.parents_written, 'parent')}, deleted "
-        f"{_count(report.chunks_deleted, 'chunk')} and "
-        f"{_count(report.parents_deleted, 'parent')}, model "
-        f"{report.model.identity} vector({report.model.dimension})"
-    )
-
-
-def _count(number: int, noun: str) -> str:
-    return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
 
 
 if __name__ == "__main__":
