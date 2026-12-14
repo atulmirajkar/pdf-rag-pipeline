@@ -21,7 +21,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from catalog_rag.convert import LoadedDocument, load_documents
+from catalog_rag.convert import DEFAULT_DOCS, LoadedDocument, load_documents
 from catalog_rag.embedded import attach_embeddings
 from catalog_rag.embeddings import MODELS, Embedder, get_embedder
 from catalog_rag.evaluation import dense_rank
@@ -31,7 +31,6 @@ from catalog_rag.registry import CONVERTERS, DEFAULT_CONVERTER
 from catalog_rag.store import MemoryStore, SearchResult, StoreModel
 from catalog_rag.tables import TableParent
 
-DEFAULT_DOCS = Path(__file__).parent.parent / "docs"
 TOP_K = 5
 
 

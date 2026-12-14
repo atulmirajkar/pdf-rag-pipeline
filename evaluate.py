@@ -38,6 +38,7 @@ from catalog_rag.cli_arguments import (
     check_arguments,
 )
 from catalog_rag.cli_logging import configure_logging
+from catalog_rag.convert import DEFAULT_DOCS
 from catalog_rag.embeddings import Embedder
 from catalog_rag.evaluation import QuestionOutcome, score_question
 from catalog_rag.evaluation_report import RunInfo, report_lines
@@ -52,7 +53,7 @@ from catalog_rag.search import (
     run_query,
 )
 from catalog_rag.store import DEFAULT_TABLE, Store, StoreMismatchError
-from catalog_rag.store_opening import DEFAULT_DOCS, open_store
+from catalog_rag.store_opening import open_store
 
 
 def main(argv: Sequence[str] | None = None) -> int:

@@ -47,7 +47,9 @@ logger = logging.getLogger(__name__)
 # break character that pdftotext also writes, so chunk_text can number them.
 PAGE_BREAK = "\f"
 
-DEFAULT_DOCS_DIR = Path(__file__).parent / "docs"
+# The provided name, kept for readers of the skeleton; every command line
+# shares the one default.
+DEFAULT_DOCS_DIR = convert.DEFAULT_DOCS
 
 
 # --------------------------------------------------------------------------- #

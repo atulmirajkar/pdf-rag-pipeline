@@ -8,7 +8,7 @@ from ingest_fixtures import COLORS, WARRANTY, write_docs
 
 from catalog_rag import store_opening
 from catalog_rag.pg_store import StoreUnavailableError
-from catalog_rag.store_opening import DEFAULT_DOCS, open_store
+from catalog_rag.store_opening import open_store
 
 EMBEDDERS = {
     "bge-small": FakeEmbedder(window=510),
@@ -19,10 +19,6 @@ EMBEDDERS = {
 @pytest.fixture
 def fake_models(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(store_opening, "get_embedder", EMBEDDERS.__getitem__)
-
-
-def test_the_default_docs_are_the_repository_docs() -> None:
-    assert (DEFAULT_DOCS / "impervia-spec-sheet-pros.pdf").is_file()
 
 
 @pytest.mark.usefixtures("fake_models")

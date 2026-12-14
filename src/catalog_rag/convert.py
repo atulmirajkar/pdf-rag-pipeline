@@ -27,6 +27,11 @@ ID_SEPARATOR = "::"
 TEXT_SUFFIXES = frozenset({".md", ".txt"})
 CONVERTED_SUFFIXES = frozenset({".pdf"})
 
+# The repository's docs folder, the docs root every command line reads by
+# default; requirements.txt and the Dockerfile install the package in editable
+# mode, so src/catalog_rag/../../docs is the checkout's docs/.
+DEFAULT_DOCS = Path(__file__).resolve().parents[2] / "docs"
+
 
 @dataclass(frozen=True, slots=True)
 class PageMarkdown:

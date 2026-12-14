@@ -8,6 +8,7 @@ import logging
 from pathlib import Path
 from typing import Literal
 
+from catalog_rag.convert import DEFAULT_DOCS
 from catalog_rag.embedded import embed_chunks
 from catalog_rag.embeddings import (
     DEFAULT_EMBEDDING_MODEL,
@@ -30,10 +31,6 @@ from catalog_rag.store import (
 )
 
 logger = logging.getLogger(__name__)
-
-# The repository's docs folder; the package is installed in editable mode, so
-# this resolves to the checkout.
-DEFAULT_DOCS = Path(__file__).resolve().parents[2] / "docs"
 
 # The Postgres store that ingest.py fills, or a docs folder ingested now.
 type StoreKind = Literal["postgres", "memory"]

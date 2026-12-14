@@ -27,6 +27,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from catalog_rag.cli_logging import configure_logging
+from catalog_rag.convert import DEFAULT_DOCS
 from catalog_rag.dump import count_table, json_lines
 from catalog_rag.embedded import embed_chunks
 from catalog_rag.embeddings import DEFAULT_EMBEDDING_MODEL, MODELS, get_embedder
@@ -40,8 +41,6 @@ from catalog_rag.pg_store import (
 )
 from catalog_rag.registry import CONVERTERS, DEFAULT_CONVERTER
 from catalog_rag.store import DEFAULT_TABLE, StoreMismatchError, StoreModel
-
-DEFAULT_DOCS = Path(__file__).parent / "docs"
 
 
 def main(argv: Sequence[str] | None = None) -> int:
