@@ -12,6 +12,7 @@ docker compose up -d --wait          # Postgres with pgvector
 python ingest.py                     # convert, chunk, embed and store docs/ (a second run changes nothing)
 python query.py "What is the maximum width of a Defender Series double-hung window?"
 python query.py --store memory "..." # without the database: ingests docs/ in the process
+python evaluate.py                   # hit rate, MRR, refusals and latency on the 30 questions of eval/golden_set.json
 pytest                               # all tests; the Postgres ones skip when the database is down
 ```
 

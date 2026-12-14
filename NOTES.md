@@ -100,6 +100,31 @@ Answer key on Postgres, from a clean clone:
 With the 24 extra PDFs ingested as well (5338 chunks), every answer-key fact is still in the top 5, with MRR 0.76 by fact.
 On 30 probe questions written for the larger corpus, the right chunk is in the top 5 for 15 of 19 answerable ones, and 9 of 11 unanswerable ones are refused.
 
+### Evaluation on `docs/`
+
+`python evaluate.py` runs the 30 questions of `eval/golden_set.json` through the same search as `query.py` and prints this report (about 14 s on Postgres):
+
+```
+category            questions   in top 5       at 1        MRR  dense MRR   answered    refused
+body                        6        7/7        7/7      1.000      1.000        6/6          -
+table                       4        4/4        4/4      1.000      1.000        4/4          -
+footnote                    5        6/6        6/6      1.000      0.722        5/5          -
+multi-document              1        2/2        1/2      0.750      0.667        1/1          -
+identifier                  3        3/3        3/3      1.000      0.667        3/3          -
+missing-attribute           7          -          -          -          -          -        5/7
+out-of-scope                4          -          -          -          -          -        4/4
+overall                    30      22/22      21/22      0.977      0.848      19/19       9/11
+```
+
+The questions are the answer key plus probe questions by category: 19 answerable ones with 22 facts, and 11 the documents cannot answer.
+Each fact names its source, the pages that state it and the words that must be in one chunk, so the right words on the wrong page do not count: "Brown" is both an Impervia frame color and a hardware finish on page 2.
+A fact counts when a printed result, or a footnote or table printed under it, holds it.
+"dense MRR" is the same measure in cosine order, before the reranker, so the footnote row shows what reranking adds: Q4's test method, footnote 2, is 8th by cosine, and after reranking it is printed under the first result, the 73x claim it supports.
+The one fact not first is Q8's Impervia "Brown Exterior", second after the Defender colors, because the question names both products.
+Two negatives are answered and recorded as known failures with their reason: financing (score 6.17) and a door's weight (3.94) find on-topic chunks, and a retrieval score cannot see that the asked value is missing.
+Latency is p50 268 ms, p95 294 ms per question once the models are loaded.
+`pytest -m e2e` checks the same set and fails on any new miss or on a known failure that starts passing, so the record stays exact.
+
 ## Chunking
 
 **Docling converts, not pymupdf4llm.**
@@ -206,10 +231,10 @@ A question token of 3 or more characters that holds a digit adds up to 20 rows c
 Postgres full-text search was measured too and ranked the same rows 33 to 107, because its parser splits values such as `37-1/2`.
 
 **A cross-encoder reranks the pool** (`cross-encoder/ms-marco-MiniLM-L-6-v2`, Apache-2.0, pinned revision).
-Reranking raised MRR from 0.85 to 0.96 on `docs/`, and on the larger corpus it found 8 of 8 answer-key questions where dense search alone found 7.
+Reranking raised MRR from 0.85 to 0.98 on the 22 facts of the evaluation set, and on the larger corpus it found 8 of 8 answer-key questions where dense search alone found 7.
 
 **A gate on the rerank score refuses unanswerable questions.**
-Cosine scores cannot: with bge-small the price question scored 0.747 while a correct answer scored 0.702.
+Cosine scores cannot: with bge-small the price question scored 0.747 while a correct answer scored 0.728.
 The rerank score separates them far better (AUC 0.98 against 0.88), and 3.5 sits halfway between the highest unanswerable score (2.48) and the weakest correct one (4.44) on the probe questions.
 A question whose identifier appears in the top 5 is answered regardless, because exact lookups score low but rank first.
 
@@ -227,18 +252,17 @@ Chunks are embedded 32 at a time, sorted by length first, so a short heading is 
   Answers from those tables need a caveat, a better OCR engine, or a value check.
 - **Footnote markers inside some tables are lost by Docling**, so one row of a casement table in the larger corpus does not link its footnote 8.
 - **Each command reloads its libraries and models**, most of the 5 s a query takes; a long-lived service removes that.
-- **The evaluation set is small**: 9 answer-key questions and 30 probe questions.
-  The gate threshold and the embedder choice should be recalibrated on a larger, real question set.
+- **The evaluation set is small**: 30 questions with 22 facts on `docs/`, enough to find misses by category but not to tell two models a few points apart.
+  The gate threshold and the embedder choice should be recalibrated on a larger set of real sales questions, including table questions on scanned sheets and more negatives.
 - **Lexical search is limited to identifiers.**
   General keyword search (BM25) was left out because all of its measured gain came from identifier questions, which the lane already handles.
 - **Converter output depends on the platform**: Docling's raw markdown differs on Linux x86-64 for 2 of 5 pages, so its byte-level snapshot tests are opt-in, and the golden tests check content instead.
 
 ## What I would improve next
 
-1. A larger evaluation set from real sales questions, including table questions on scanned sheets and more negatives, tracked as hit rate, MRR and latency on every change.
-2. A FastAPI service with models loaded once at startup (a query is about 4 s today, of which about 0.5 s is the work), request validation, rate limiting and structured errors; `/query` answers directly, `/ingest` starts a job and returns its id.
-3. An answer step on Azure OpenAI through LangChain that cites the returned source and page, and refuses when the gate refuses.
-4. Azure OpenAI embeddings behind the existing `Embedder` protocol, with batching, retries with backoff on its rate limits, and a dimension check.
-5. Ingest at scale: skip unchanged files by content hash, then per-file jobs on parallel workers, each file committed on its own.
-6. Search at scale: an HNSW index tuned on the evaluation set once the corpus outgrows exact search, and filters by product line.
-7. CI and deployment on Azure.
+1. A FastAPI service with models loaded once at startup (a query is about 4 s today, of which about 0.5 s is the work), request validation, rate limiting and structured errors; `/query` answers directly, `/ingest` starts a job and returns its id.
+2. An answer step on Azure OpenAI through LangChain that cites the returned source and page, and refuses when the gate refuses.
+3. Azure OpenAI embeddings behind the existing `Embedder` protocol, with batching, retries with backoff on its rate limits, and a dimension check.
+4. Ingest at scale: skip unchanged files by content hash, then per-file jobs on parallel workers, each file committed on its own.
+5. Search at scale: an HNSW index tuned on the evaluation set once the corpus outgrows exact search, and filters by product line.
+6. CI and deployment on Azure.
