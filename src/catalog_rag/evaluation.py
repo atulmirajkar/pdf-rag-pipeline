@@ -93,7 +93,7 @@ def score_question(
         The outcome, with each fact's result rank and dense rank.
     """
     facts = tuple(
-        FactOutcome(fact, result_rank(response, fact), _dense_rank(pool, fact))
+        FactOutcome(fact, result_rank(response, fact), dense_rank(pool, fact))
         for fact in question.facts
     )
     return QuestionOutcome(
@@ -106,7 +106,7 @@ def score_question(
     )
 
 
-def _dense_rank(pool: Sequence[SearchResult], fact: Fact) -> int | None:
+def dense_rank(pool: Sequence[SearchResult], fact: Fact) -> int | None:
     """Find the first pool chunk that holds a fact, counting from 1.
 
     Only the chunk's own text counts: footnotes are attached after
@@ -126,7 +126,7 @@ def _dense_rank(pool: Sequence[SearchResult], fact: Fact) -> int | None:
         ...     SearchResult("a", "Footnote 1: strength", meta, 0.69),
         ...     SearchResult("b", "Footnote 2: ASTM D256, Method C.", meta, 0.64),
         ... ]
-        >>> _dense_rank(pool, fact), _dense_rank(pool[:1], fact)
+        >>> dense_rank(pool, fact), dense_rank(pool[:1], fact)
         (2, None)
     """
     for position, candidate in enumerate(pool, start=1):

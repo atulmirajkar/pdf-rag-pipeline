@@ -6,10 +6,9 @@ from pathlib import Path
 import pytest
 from compare_embeddings import (
     ANSWER_KEY,
-    Question,
+    NEGATIVE,
     build_store,
     compare_model,
-    fact_rank,
     facts_in_top,
     format_report,
     main,
@@ -17,6 +16,7 @@ from compare_embeddings import (
 from fakes import FakeEmbedder
 
 from catalog_rag.convert import LoadedDocument, load_documents
+from catalog_rag.golden import Fact, GoldenQuestion
 from catalog_rag.registry import CONVERTERS, DEFAULT_CONVERTER
 from catalog_rag.store import SearchResult
 
@@ -27,8 +27,19 @@ DEFENDER_PAGE = (
     "# Frame\n\nThe multi-chambered frame has up to 18 insulating air chambers."
 )
 IMPERVIA_PAGE = "# Hardware\n\nThe sliding patio door has FL #: 39352."
-CHAMBERS = Question("Q1", "How many air chambers?", ("18 insulating",))
-FL_NUMBER = Question("Q7", "What is the FL number?", ("39352",))
+DEFENDER = "defender-series-vinyl-windows-spec-sheet.pdf"
+CHAMBERS_FACT = Fact("defender.md", (1,), ("18 insulating",))
+WIDTH_FACT = Fact("defender.md", (1,), ("53.125",))
+
+
+def question(qid: str, text: str, *facts: Fact) -> GoldenQuestion:
+    return GoldenQuestion(qid, text, "body", facts, None, None)
+
+
+CHAMBERS = question("Q1", "How many air chambers?", CHAMBERS_FACT)
+FL_NUMBER = question(
+    "Q7", "What is the FL number?", Fact("impervia.md", (1,), ("39352",))
+)
 PRICE = "What does a Defender Series window cost per square foot?"
 
 
@@ -37,46 +48,39 @@ def fake(dimension: int = 8) -> FakeEmbedder:
     return FakeEmbedder(dimension=dimension, window=510)
 
 
-def result(text: str, score: float) -> SearchResult:
-    return SearchResult(id=text, text=text, metadata={}, score=score)
+def result(text: str, page: int, score: float) -> SearchResult:
+    return SearchResult(text, text, {"source": DEFENDER, "page": page}, score)
 
 
+# Defender: the Double-Hung row on page 2, the chambers and footnote 4 on page 1.
 RANKED = [
-    result('Double-Hung | Max. Width: 53.125"', 0.9),
-    result("Up to 18 insulating air chambers", 0.8),
-    result("Footnote 4: a screen will not stop a child", 0.7),
+    result('Double-Hung | Max. Width: 53.125"', 2, 0.9),
+    result("Up to 18 insulating air chambers", 1, 0.8),
+    result("Footnote 4: a screen will not stop a child", 1, 0.7),
 ]
-
-
-@pytest.mark.parametrize(
-    ("fact", "rank"),
-    [
-        ("18 insulating", 2),
-        ("53.125", 1),
-        # Matched ignoring case, as a reader would.
-        ("WILL NOT STOP", 3),
-        ("39352", None),
-    ],
-)
-def test_fact_rank_is_the_first_result_holding_the_fact(
-    fact: str, rank: int | None
-) -> None:
-    assert fact_rank(RANKED, fact) == rank
+WIDTH = Fact(DEFENDER, (2,), ("53.125",))
+WARNING = Fact(DEFENDER, (1,), ("will not stop",))
 
 
 @pytest.mark.parametrize(
     ("facts", "k", "found"),
     [
-        (("53.125",), 1, True),
-        (("53.125", "will not stop"), 2, False),
-        (("53.125", "will not stop"), 3, True),
-        (("39352",), 3, False),
+        ((WIDTH,), 1, True),
+        ((WIDTH, WARNING), 2, False),
+        ((WIDTH, WARNING), 3, True),
+        # The right words on the wrong page are not the fact.
+        ((Fact(DEFENDER, (1,), ("53.125",)),), 3, False),
     ],
 )
 def test_facts_in_top_needs_every_fact_within_k(
-    facts: tuple[str, ...], k: int, found: bool
+    facts: tuple[Fact, ...], k: int, found: bool
 ) -> None:
     assert facts_in_top(RANKED, facts, k) is found
+
+
+def test_the_answer_key_is_q1_to_q8_of_the_golden_set() -> None:
+    assert [q.id for q in ANSWER_KEY] == [f"Q{n}" for n in range(1, 9)]
+    assert NEGATIVE == "What does a Defender Series window cost per square foot?"
 
 
 def small_corpus(tmp_path: Path) -> tuple[LoadedDocument, ...]:
@@ -128,7 +132,7 @@ def test_report_holds_one_row_per_model_with_its_shape(tmp_path: Path) -> None:
 
 
 def test_a_fact_in_no_chunk_scores_zero_and_has_no_rank(tmp_path: Path) -> None:
-    missing = Question("Q2", "Maximum width?", ("53.125",))
+    missing = question("Q2", "Maximum width?", WIDTH_FACT)
 
     report = compare_model(small_corpus(tmp_path), fake(), (missing,), PRICE)
 
@@ -140,7 +144,7 @@ def test_a_fact_in_no_chunk_scores_zero_and_has_no_rank(tmp_path: Path) -> None:
 
 def test_format_report_has_a_header_and_a_line_per_model(tmp_path: Path) -> None:
     documents = small_corpus(tmp_path)
-    missing = Question("Q2", "Maximum width?", ("53.125",))
+    missing = question("Q2", "Maximum width?", WIDTH_FACT)
     reports = [
         compare_model(documents, fake(d), (CHAMBERS, missing), PRICE) for d in (8, 16)
     ]

@@ -3,7 +3,8 @@
 
 The docs are converted once, the expensive step, then each model chunks them
 with its own token budget, as ingest would, embeds the chunks into its own
-in-memory store, and answers the questions of SAMPLE_QUESTIONS.md.
+in-memory store, and answers Q1 to Q8 of eval/golden_set.json, the questions
+of SAMPLE_QUESTIONS.md labelled by source, page and terms.
 
     python scripts/compare_embeddings.py
     python scripts/compare_embeddings.py --models bge-small,e5-small
@@ -23,6 +24,8 @@ from pathlib import Path
 from catalog_rag.convert import LoadedDocument, load_documents
 from catalog_rag.embedded import attach_embeddings
 from catalog_rag.embeddings import MODELS, Embedder, get_embedder
+from catalog_rag.evaluation import dense_rank
+from catalog_rag.golden import DEFAULT_GOLDEN_SET, Fact, GoldenQuestion, load_golden_set
 from catalog_rag.pages import PageChunk, chunk_document
 from catalog_rag.registry import CONVERTERS, DEFAULT_CONVERTER
 from catalog_rag.store import MemoryStore, SearchResult, StoreModel
@@ -32,68 +35,11 @@ DEFAULT_DOCS = Path(__file__).parent.parent / "docs"
 TOP_K = 5
 
 
-@dataclass(frozen=True, slots=True)
-class Question:
-    """An answer-key question and the facts its answer must show.
-
-    Attributes:
-        id: Such as "Q4", as numbered in SAMPLE_QUESTIONS.md.
-        text: The question as a salesperson asks it.
-        facts: Strings the top results must hold, matched ignoring case.
-            The rank is that of the first chunk holding the first fact.
-    """
-
-    id: str
-    text: str
-    facts: tuple[str, ...]
-
-
-ANSWER_KEY = (
-    Question(
-        "Q1",
-        "How many insulating air chambers can a Defender Series frame have?",
-        ("18 insulating",),
-    ),
-    Question(
-        "Q2",
-        "What is the maximum width of a Defender Series double-hung window?",
-        ("53.125",),
-    ),
-    Question(
-        "Q3",
-        "What warning applies to window screens on the Defender Series?",
-        ("will not stop",),
-    ),
-    Question(
-        "Q4",
-        "How much more impact-resistant is Impervia fiberglass than Andersen "
-        "Fibrex, and how was it tested?",
-        ("73x", "D256"),
-    ),
-    Question(
-        "Q5",
-        "What temperature range is Impervia fiberglass tested to?",
-        ("-40",),
-    ),
-    Question(
-        "Q6",
-        "Which Impervia windows use the Easy-Slide Operator, and what is the "
-        "alternative?",
-        ("Easy-Slide", "fold-away"),
-    ),
-    Question(
-        "Q7",
-        "What is the FL approval number for the Impervia sliding patio door?",
-        ("39352",),
-    ),
-    Question(
-        "Q8",
-        "Compare the solid frame colors offered by Defender Series and Impervia.",
-        ("Bronze", "Brown", "Black"),
-    ),
-)
-# The answer key's negative case: the documents hold no prices.
-NEGATIVE = "What does a Defender Series window cost per square foot?"
+# The answer key: Q1 to Q8 of the golden set, with its price question, which
+# the documents cannot answer since they hold no prices.
+GOLDEN = load_golden_set(DEFAULT_GOLDEN_SET)
+ANSWER_KEY = tuple(question for question in GOLDEN if question.id.startswith("Q"))
+NEGATIVE = next(question.text for question in GOLDEN if question.id == "N1")
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,44 +108,23 @@ class ModelReport:
         return sum(self.in_top)
 
 
-def fact_rank(results: Sequence[SearchResult], fact: str) -> int | None:
-    """Return the 1-based rank of the first result holding a fact.
-
-    Args:
-        results: Search results, best first.
-        fact: The string to find, matched ignoring case.
-
-    Returns:
-        The rank, or None when no result holds the fact.
-
-    Example:
-        >>> hits = [SearchResult("a", 'Max. Width: 53.125"', {}, 0.9)]
-        >>> fact_rank(hits, "53.125"), fact_rank(hits, "39352")
-        (1, None)
-    """
-    wanted = fact.lower()
-    for rank, result in enumerate(results, start=1):
-        if wanted in result.text.lower():
-            return rank
-    return None
-
-
-def facts_in_top(results: Sequence[SearchResult], facts: Iterable[str], k: int) -> bool:
+def facts_in_top(
+    results: Sequence[SearchResult], facts: Iterable[Fact], k: int
+) -> bool:
     """Return whether every fact is held by one of the first k results.
 
-    Q4 needs both "73x" from Impervia p1 and "D256" from its footnote on p3,
-    so one chunk alone does not answer it.
+    Q4 needs both "73x" from Impervia p1 and "ASTM D256" from its footnote on
+    p3, so one chunk alone does not answer it.
 
     Args:
         results: Search results, best first.
-        facts: The strings to find, matched ignoring case.
+        facts: The facts to find, each at its source and page.
         k: How many results a reader sees.
 
     Returns:
-        True when each fact is in at least one of the first k results.
+        True when each fact is held by at least one of the first k results.
     """
-    top = " ".join(result.text.lower() for result in results[:k])
-    return all(fact.lower() in top for fact in facts)
+    return all(dense_rank(results[:k], fact) is not None for fact in facts)
 
 
 def build_store(
@@ -240,7 +165,7 @@ def build_store(
 def compare_model(
     documents: Sequence[LoadedDocument],
     embedder: Embedder,
-    questions: Sequence[Question] = ANSWER_KEY,
+    questions: Sequence[GoldenQuestion] = ANSWER_KEY,
     negative: str = NEGATIVE,
 ) -> ModelReport:
     """Build one model's store and score it on the questions.
@@ -263,7 +188,7 @@ def compare_model(
         results = corpus.store.search(
             embedder.embed_query(question.text), k=corpus.chunk_count
         )
-        rank = fact_rank(results, question.facts[0])
+        rank = dense_rank(results, question.facts[0])
         ranks.append(rank)
         if rank is not None:
             correct_scores.append(results[rank - 1].score)
