@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import psycopg
 import pytest
+from psycopg.conninfo import conninfo_to_dict
 from psycopg.types.json import Jsonb
 from store_records import Row
 
@@ -47,11 +48,14 @@ def test_parent_name_is_reserved_even_before_the_first_sync() -> None:
 def test_an_unreachable_database_gives_one_line_naming_the_fix() -> None:
     port = closed_port()
 
+    # 127.0.0.1 rather than localhost: libpq also tries ::1 for localhost, and
+    # the message names the first failure, which on a host without IPv6, such
+    # as a Docker container, is "Cannot assign requested address".
     with pytest.raises(StoreUnavailableError) as caught:
-        connect(f"postgresql://postgres:s3cret-pw@localhost:{port}/screen")
+        connect(f"postgresql://postgres:s3cret-pw@127.0.0.1:{port}/screen")
 
     assert str(caught.value) == (
-        f"cannot connect to Postgres at localhost:{port}: Connection refused; "
+        f"cannot connect to Postgres at 127.0.0.1:{port}: Connection refused; "
         f"{START_HINT}"
     )
     assert isinstance(caught.value.__cause__, psycopg.OperationalError)
@@ -74,8 +78,11 @@ def test_a_wrong_password_names_the_reason(pg_url: str) -> None:
     with pytest.raises(StoreUnavailableError) as caught:
         connect(wrong)
 
+    # The server comes from DATABASE_URL: localhost on the host, db in Docker.
+    parts = conninfo_to_dict(pg_url)
+    server = f"{parts['host']}:{parts['port']}"
     message = str(caught.value)
-    assert message.startswith("cannot connect to Postgres at localhost:5432: ")
+    assert message.startswith(f"cannot connect to Postgres at {server}: ")
     assert 'password authentication failed for user "postgres"' in message
     assert "wrong-pw" not in message
     assert "\n" not in message
