@@ -97,6 +97,10 @@ Answer key on Postgres, from a clean clone:
 | Q8 frame colors                   | both documents, p2            | Defender 1, Impervia 2                                          |
 | Negative: price per square foot   | nothing                       | "No relevant results" (best score -0.65)                        |
 
+Q8 is scored on finding both color sections, not on reading the color lists from them.
+On Defender p2 the PDF shows White and Bronze under "Solid Color Frame", but Docling's text places `Bronze` after the dual-color line.
+Impervia p2 lists Morning Sky Gray and Tan as solid colors too, besides the answer key's White, Brown and Black.
+
 With the 24 extra PDFs ingested as well (5338 chunks), every answer-key fact is still in the top 5, with MRR 0.76 by fact.
 On 30 probe questions written for the larger corpus, the right chunk is in the top 5 for 15 of 19 answerable ones, and 9 of 11 unanswerable ones are refused.
 
@@ -117,11 +121,18 @@ overall                    30      22/22      21/22      0.977      0.848      1
 ```
 
 The questions are the answer key plus probe questions by category: 19 answerable ones with 22 facts, and 11 the documents cannot answer.
-Each fact names its source, the pages that state it and the words that must be in one chunk, so the right words on the wrong page do not count: "Brown" is both an Impervia frame color and a hardware finish on page 2.
+They were written while building the pipeline, so they catch regressions but do not estimate accuracy on unseen questions.
+
+Each fact names its source, the pages that state it and the words that must be in one chunk, so the right words on the wrong page do not count: "Brown" is both an Impervia frame color and a hardware finish on page 2, so Q8's Impervia fact is "Brown Exterior", from its dual-color list.
 A fact counts when a printed result, or a footnote or table printed under it, holds it.
-"dense MRR" is the same measure in cosine order, before the reranker, so the footnote row shows what reranking adds: Q4's test method, footnote 2, is 8th by cosine, and after reranking it is printed under the first result, the 73x claim it supports.
+So a hit shows that the evidence was retrieved, not that an answer is complete: Q2 accepts `53.125` from the Double-Hung row or the Single-Hung row, which share it.
+
+"MRR" is the mean of 1 / rank over the facts, a fact missing from the top 5 counting 0, and a footnote or table takes the rank of the result it is printed under.
+"dense MRR" is the same measure on the candidate pool in cosine order, before the reranker and with nothing attached; the pool also holds the identifier lane's rows, such as X2's FL number at 21st by cosine.
+The gain from 0.848 to 0.977 has two parts: the reranker's own order gives 0.932, and attached footnotes add the rest, all of it from Q4's test method, footnote 2, which is 8th by cosine and outside the top 5 on its own, but is printed under the 73x claim it supports at rank 1.
 The one fact not first is Q8's Impervia "Brown Exterior", second after the Defender colors, because the question names both products.
-Two negatives are answered and recorded as known failures with their reason: financing (score 6.17) and a door's weight (3.94) find on-topic chunks, and a retrieval score cannot see that the asked value is missing.
+
+The report lists the incorrect questions, none on `docs/`, and apart from them the known failures, recorded with their reason: financing (score 6.17) and a door's weight (3.94) are answered, because they find on-topic chunks and a retrieval score cannot see that the asked value is missing.
 Latency is p50 268 ms, p95 294 ms per question once the models are loaded.
 `pytest -m e2e` checks the same set and fails on any new miss or on a known failure that starts passing, so the record stays exact.
 
@@ -231,7 +242,7 @@ A question token of 3 or more characters that holds a digit adds up to 20 rows c
 Postgres full-text search was measured too and ranked the same rows 33 to 107, because its parser splits values such as `37-1/2`.
 
 **A cross-encoder reranks the pool** (`cross-encoder/ms-marco-MiniLM-L-6-v2`, Apache-2.0, pinned revision).
-Reranking raised MRR from 0.85 to 0.98 on the 22 facts of the evaluation set, and on the larger corpus it found 8 of 8 answer-key questions where dense search alone found 7.
+On the 22 facts of the evaluation set, the reranker's order raised MRR from 0.85 to 0.93, and attaching footnotes to their claims raised it to 0.98; on the larger corpus the reranker found 8 of 8 answer-key questions where dense search alone found 7.
 
 **A gate on the rerank score refuses most unanswerable questions.**
 Cosine scores cannot: with bge-small the price question scored 0.747 while a correct answer scored 0.728.
