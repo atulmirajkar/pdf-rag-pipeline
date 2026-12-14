@@ -1,10 +1,12 @@
 """Tests for the Postgres store; those marked integration need the database."""
 
 import socket
+from unittest.mock import patch
 
 import psycopg
 import pytest
 from psycopg.types.json import Jsonb
+from store_records import Row
 
 from catalog_rag.pg_store import (
     PgStore,
@@ -146,6 +148,22 @@ def test_vector_dimension_rejects_other_column_types(column_type: str) -> None:
 @pytest.mark.parametrize("state", [MISSING, EMPTY_384, HOLDS_BGE])
 def test_a_write_of_the_same_model_or_into_nothing_passes(state: StoreState) -> None:
     check_write("chunks", state, BGE_SMALL)
+
+
+@pytest.mark.parametrize(
+    ("dimension", "identity"), [(383, BGE_SMALL.identity), (384, E5_SMALL.identity)]
+)
+def test_invalid_chunk_is_rejected_before_connecting(
+    dimension: int, identity: str
+) -> None:
+    row = Row("spec.pdf::p1::body::0", "Double-Hung", [1.0] + [0.0] * (dimension - 1))
+    row.metadata["embedding_model"] = identity
+    with (
+        patch("catalog_rag.pg_store.connect") as connect_mock,
+        pytest.raises(StoreMismatchError),
+    ):
+        PgStore().sync([row], [], BGE_SMALL)
+    connect_mock.assert_not_called()
 
 
 def test_a_write_of_another_model_with_the_same_dimension_fails() -> None:

@@ -5,8 +5,10 @@ import re
 from collections.abc import Generator, Sequence, Set
 from contextlib import contextmanager
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import numpy as np
+import numpy.typing as npt
 import psycopg
 from pgvector.psycopg import register_vector
 from psycopg import sql
@@ -80,6 +82,50 @@ class SyncReport:
     model: StoreModel
 
 
+class _ChunkRow(NamedTuple):
+    """Parameters for a chunk upsert, in SQL placeholder order."""
+
+    id: str
+    text: str
+    metadata: Jsonb
+    embedding: npt.NDArray[np.float32]
+
+
+class _ParentRow(NamedTuple):
+    """Parameters for a table parent upsert, in SQL placeholder order."""
+
+    id: str
+    text: str
+    metadata: Jsonb
+
+
+def _prepare_rows(
+    chunks: Sequence[StoredChunk], parents: Sequence[TableParent], model: StoreModel
+) -> tuple[list[_ChunkRow], list[_ParentRow]]:
+    """Check ingest input and prepare SQL parameters before connecting.
+
+    Returns:
+        Chunk rows and table parent rows in input order.
+    """
+    check_unique_ids(chunk.id for chunk in chunks)
+    check_unique_ids(parent.id for parent in parents)
+    check_vectors(chunks, model.dimension)
+    chunk_rows = [
+        _ChunkRow(
+            chunk.id,
+            chunk.text,
+            Jsonb(stored_metadata(chunk, model.identity)),
+            np.asarray(chunk.embedding, dtype=np.float32),
+        )
+        for chunk in chunks
+    ]
+    parent_rows = [
+        _ParentRow(parent.id, parent.text, Jsonb(parent_metadata(parent)))
+        for parent in parents
+    ]
+    return chunk_rows, parent_rows
+
+
 class PgStore:
     """A store in Postgres: a chunk table and its parent table.
 
@@ -150,25 +196,8 @@ class PgStore:
                 than the lock timeout.
             StoreUnavailableError: If Postgres cannot be reached.
         """
-        # Step 1: check and build every row before connecting, so a bad
-        # ingest, such as a 768-value vector in a bge-small run or a repeated
-        # id, fails before any lock is taken.
-        check_unique_ids(chunk.id for chunk in chunks)
-        check_unique_ids(parent.id for parent in parents)
-        check_vectors(chunks, model.dimension)
-        chunk_rows = [
-            (
-                chunk.id,
-                chunk.text,
-                Jsonb(stored_metadata(chunk, model.identity)),
-                np.asarray(chunk.embedding, dtype=np.float32),
-            )
-            for chunk in chunks
-        ]
-        parent_rows = [
-            (parent.id, parent.text, Jsonb(parent_metadata(parent)))
-            for parent in parents
-        ]
+        # Step 1: prepare the rows before opening a connection or taking a lock.
+        chunk_rows, parent_rows = _prepare_rows(chunks, parents, model)
         with connect(self._url) as conn, conn.transaction():
             # Step 2: one writer per store. A second ingest of chunks waits
             # here holding nothing, so the two cannot deadlock.
@@ -208,10 +237,10 @@ class PgStore:
             # body::6 of a page that now gives 6 body chunks instead of 7.
             failed = sorted(failed_sources)
             chunks_deleted = _delete_stale(
-                conn, self._tables.chunks, [row[0] for row in chunk_rows], failed
+                conn, self._tables.chunks, [row.id for row in chunk_rows], failed
             )
             parents_deleted = _delete_stale(
-                conn, self._tables.parents, [row[0] for row in parent_rows], failed
+                conn, self._tables.parents, [row.id for row in parent_rows], failed
             )
         return SyncReport(
             chunks_written=len(chunk_rows),
