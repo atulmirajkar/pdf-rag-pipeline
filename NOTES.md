@@ -19,7 +19,7 @@ The first run downloads about 650 MB of models from Hugging Face (Docling's layo
 That download is the only network call, so there is no API to rate-limit or retry afterwards; `huggingface_hub` retries each file of the embedder and the reranker 5 times, waiting 1, 2, 4, 8 and 8 s, and no retry was added on top.
 A model that still cannot be downloaded ends any command with one line and exit 1, such as `could not download Docling's PDF models from Hugging Face: [Errno 61] Connection refused`, instead of a traceback against every PDF (314 to 474 lines before).
 A file that fails to convert, such as a damaged PDF, is logged with its traceback, keeps its earlier rows and is named at the end as `failed: broken.pdf`, and the command exits 1 while the other files are still written.
-Measured on a clean clone: `pip install` 63 s, first ingest 59 s with the downloads and 16 s after, each `query.py` call about 4 s, most of it importing torch and loading the two models from the local cache.
+Measured on a clean clone: `pip install` 63 s, first ingest 59 s with the downloads and 16 s after, first `query.py` about 10 s while it downloads the reranker.
 Running `ingest.py` again writes the same 66 chunks and deletes nothing.
 `python screen.py` still works and fills the provided skeleton from the same package.
 `README.md` also shows how to run the same commands in Docker, with no local Python setup.
@@ -264,7 +264,7 @@ Chunks are embedded 32 at a time, sorted by length first, so a short heading is 
 - **Scanned pages:** pages without a text layer are OCR'd and flagged `ocr: true`, but 13 % of numeric cells in OCR'd tables come out visibly broken, against 0 % on text pages.
   Answers from those tables need a caveat, a better OCR engine, or a value check.
 - **Footnote markers inside some tables are lost by Docling**, so one row of a casement table in the larger corpus does not link its footnote 8.
-- **Each command reloads its libraries and models**, most of the 5 s a query takes; a long-lived service removes that.
+- **Each command reloads its libraries and models**, most of a query's time, while the search itself takes about 270 ms; a long-lived service removes that.
 - **The evaluation set is small**: 30 questions with 22 facts on `docs/`, enough to find misses by category but not to tell two models a few points apart.
   The gate threshold and the embedder choice should be recalibrated on a larger set of real sales questions, including table questions on scanned sheets and more negatives.
 - **Lexical search is limited to identifiers.**
@@ -273,7 +273,7 @@ Chunks are embedded 32 at a time, sorted by length first, so a short heading is 
 
 ## What I would improve next
 
-1. A FastAPI service with models loaded once at startup (a query is about 4 s today, of which about 0.5 s is the work), request validation, rate limiting and structured errors; `/query` answers directly, `/ingest` starts a job and returns its id.
+1. A FastAPI service with models loaded once at startup (the search takes about 270 ms once the models are loaded), request validation, rate limiting and structured errors; `/query` answers directly, `/ingest` starts a job and returns its id.
 2. An answer step on Azure OpenAI through LangChain that cites the returned source and page, and refuses when the gate refuses.
 3. Azure OpenAI embeddings behind the existing `Embedder` protocol, with batching, retries with backoff on its rate limits, and a dimension check.
 4. Ingest at scale: skip unchanged files by content hash, then per-file jobs on parallel workers, each file committed on its own.
