@@ -16,12 +16,12 @@ import argparse
 import logging
 import sys
 import time
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 from catalog_rag.convert import LoadedDocument, load_documents
+from catalog_rag.embedded import attach_embeddings
 from catalog_rag.embeddings import MODELS, Embedder, get_embedder
 from catalog_rag.pages import PageChunk, chunk_document
 from catalog_rag.registry import CONVERTERS, DEFAULT_CONVERTER
@@ -94,16 +94,6 @@ ANSWER_KEY = (
 )
 # The answer key's negative case: the documents hold no prices.
 NEGATIVE = "What does a Defender Series window cost per square foot?"
-
-
-@dataclass(frozen=True, slots=True)
-class EmbeddedChunk:
-    """A chunk with its vector, in the shape a store takes."""
-
-    id: str
-    text: str
-    metadata: Mapping[str, Any]
-    embedding: Sequence[float]
 
 
 @dataclass(frozen=True, slots=True)
@@ -236,13 +226,11 @@ def build_store(
         records = chunk_document(document, embedder)
         chunks.extend(records.chunks)
         parents.extend(records.parents)
+    texts = [chunk.embed_text for chunk in chunks]
     started = time.perf_counter()
-    vectors = embedder.embed_documents([chunk.embed_text for chunk in chunks])
+    vectors = embedder.embed_documents(texts)
     encode_seconds = time.perf_counter() - started
-    embedded = [
-        EmbeddedChunk(chunk.id, chunk.text, chunk.metadata, vector)
-        for chunk, vector in zip(chunks, vectors, strict=True)
-    ]
+    embedded = attach_embeddings(chunks, vectors, embedder.identity)
     model = StoreModel(embedder.identity, embedder.dimension)
     return EmbeddedCorpus(
         MemoryStore(embedded, parents, model), len(chunks), encode_seconds

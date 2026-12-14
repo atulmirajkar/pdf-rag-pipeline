@@ -98,6 +98,15 @@ def test_each_model_gets_its_own_store(tmp_path: Path) -> None:
         assert {r.metadata["embedding_model"] for r in results} == {embedder.identity}
 
 
+def test_comparison_rejects_a_missing_vector(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    embedder = fake()
+    monkeypatch.setattr(embedder, "embed_documents", lambda texts: [])
+    with pytest.raises(ValueError, match="shorter"):
+        build_store(small_corpus(tmp_path), embedder)
+
+
 def test_report_holds_one_row_per_model_with_its_shape(tmp_path: Path) -> None:
     documents = small_corpus(tmp_path)
     questions = (CHAMBERS, FL_NUMBER)

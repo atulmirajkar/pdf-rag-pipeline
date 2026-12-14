@@ -54,11 +54,33 @@ def embed_chunks(
         InputTooLongError: If an embed_text is over the model's token budget.
     """
     vectors = embedder.embed_documents([chunk.embed_text for chunk in chunks])
+    return attach_embeddings(chunks, vectors, embedder.identity)
+
+
+def attach_embeddings(
+    chunks: Sequence[PageChunk], vectors: Sequence[Sequence[float]], identity: str
+) -> list[EmbeddedChunk]:
+    """Pair each chunk with its vector and stamp the selected model identity.
+
+    Split from embed_chunks so a caller can time the encoder on its own, as
+    the model comparison does, and still build the same records as ingest.
+
+    Args:
+        chunks: The chunks in encoder input order.
+        vectors: The vectors in the same order as chunks.
+        identity: The model identity written to metadata.
+
+    Returns:
+        Embedded records in input order with copied metadata.
+
+    Raises:
+        ValueError: If there is a different number of vectors and chunks.
+    """
     return [
         EmbeddedChunk(
             id=chunk.id,
             text=chunk.text,
-            metadata=chunk.metadata | {"embedding_model": embedder.identity},
+            metadata=chunk.metadata | {"embedding_model": identity},
             embedding=tuple(vector),
         )
         for chunk, vector in zip(chunks, vectors, strict=True)
