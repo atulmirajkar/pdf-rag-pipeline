@@ -1,25 +1,10 @@
 #!/usr/bin/env python3
-"""AI backend developer screening exercise.
+"""Ingest product spec sheets and display their embedded chunks.
 
-Goal
-----
-Ingest the documents in ``docs/`` into an in-memory vector store: split each
-document into sensible chunks, embed each chunk, and keep the chunk text,
-embedding and metadata together in memory.
-
-What you need to do
--------------------
-Fill in every function marked ``TODO(candidate)``:
-
-  1. ``load_documents``  - read the files from the docs folder
-  2. ``chunk_text``      - split a document into chunks (this is the part we
-                           care about most; justify your strategy in comments)
-  3. ``embed_texts``     - turn chunk texts into embedding vectors
-  4. ``ingest``          - wire it all together and fill ``STORE``
-
-``display_store`` is already provided and prints whatever you put in ``STORE``,
-so you can check your work. Do not change the ``Chunk`` fields it relies on,
-but you may add extra metadata keys.
+`ingest` loads PDF, Markdown and text files, chunks their pages and fills
+`STORE` and `PARENTS`. It embeds each chunk's context prefix and text using
+the default local model. The compatibility helpers `load_documents`,
+`chunk_text` and `embed_texts` expose the same pipeline steps separately.
 
 Run
 ---
@@ -28,10 +13,6 @@ Run
     python screen.py --full           # show full chunk text and all vector values
     python screen.py --store postgres # also persist to / read back from pgvector
                                       # (start it first: docker compose up -d --wait)
-
-You may use any libraries or embedding provider you like (add them to
-``requirements.txt``). If you have no API access, a local model is fine, and a
-clearly-labelled fake embedding is acceptable as a last resort - tell us why.
 """
 
 from __future__ import annotations
@@ -59,7 +40,6 @@ logger = logging.getLogger(__name__)
 PAGE_BREAK = "\f"
 
 DEFAULT_DOCS_DIR = Path(__file__).parent / "docs"
-SUPPORTED_SUFFIXES = {".md", ".txt"}
 
 
 # --------------------------------------------------------------------------- #
@@ -77,15 +57,15 @@ class Document:
 class Chunk:
     """One embedded chunk held in memory."""
 
-    id: str  # unique, stable id, e.g. "<doc>::<index>"
-    text: str  # the chunk content
-    embedding: list[float]  # the vector for ``text``
+    id: str  # e.g. dealer-a/spec.pdf::p2::table_row::0
+    text: str  # Display text without the context prefix.
+    embedding: list[float]  # Vector of the context prefix and display text.
     metadata: dict[str, Any] = field(default_factory=dict)
-    # Suggested metadata: source, chunk_index, char_start, char_end, section
-    # heading, token_count ... add whatever you think is useful for retrieval.
+    # Includes source, page, kind, section, footnote IDs, parent ID, OCR flag
+    # and the embedding model identity.
 
 
-# The in-memory store. ``ingest`` must populate this.
+# Chunks from the most recent ingest, including retained chunks of failed files.
 STORE: list[Chunk] = []
 # The whole tables that table-row chunks point to with their ``parent_id``,
 # stored but not embedded, filled by ``ingest`` next to ``STORE``.
@@ -96,7 +76,7 @@ FAILED_SOURCES: set[str] = set()
 
 
 # --------------------------------------------------------------------------- #
-# TODO(candidate): implement these
+# Ingestion and compatibility helpers
 # --------------------------------------------------------------------------- #
 def load_documents(docs_dir: Path) -> list[Document]:
     """Read every supported file under ``docs_dir`` and return Documents.
@@ -209,7 +189,7 @@ def embed_texts(texts: list[str]) -> list[list[float]]:
 
 
 def ingest(docs_dir: Path) -> None:
-    """Load, chunk and embed all documents, appending Chunks to ``STORE``.
+    """Load, chunk and embed the documents, updating ``STORE``.
 
     The pages go from the loader to the chunker directly, so each chunk keeps
     its page and whether that page was read by OCR.

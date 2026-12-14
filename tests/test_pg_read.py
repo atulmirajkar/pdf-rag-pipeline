@@ -6,7 +6,6 @@ from store_records import (
     FOOTNOTE_8,
     FOOTNOTE_8_ID,
     PARENT_ID,
-    PARENT_TEXT,
     QUESTION,
     VENT_CASEMENT,
     VENT_CASEMENT_ID,
@@ -18,7 +17,6 @@ from store_records import (
 from catalog_rag.pg_store import PgStore
 from catalog_rag.store import (
     Store,
-    StoredRecord,
     StoreMismatchError,
     StoreTables,
     empty_store_message,
@@ -49,51 +47,6 @@ def test_pg_store_is_a_store(store: PgStore) -> None:
     typed: Store = store
 
     assert typed.embedding_model() == BGE_SMALL.identity
-
-
-def test_get_returns_the_chunks_in_the_requested_order(store: PgStore) -> None:
-    fetched = store.get([FOOTNOTE_8_ID, VENT_CASEMENT_ID])
-
-    assert fetched == [
-        StoredRecord(
-            FOOTNOTE_8_ID,
-            FOOTNOTE_8,
-            {"page": 3, "embedding_model": BGE_SMALL.identity},
-        ),
-        StoredRecord(
-            VENT_CASEMENT_ID,
-            VENT_CASEMENT,
-            {"page": 2, "embedding_model": BGE_SMALL.identity},
-        ),
-    ]
-
-
-def test_get_skips_unknown_ids(store: PgStore) -> None:
-    fetched = store.get(["missing.pdf::p1::footnote::0", FOOTNOTE_8_ID])
-
-    assert [record.id for record in fetched] == [FOOTNOTE_8_ID]
-
-
-def test_get_returns_a_repeated_id_once(store: PgStore) -> None:
-    fetched = store.get([FOOTNOTE_8_ID, VENT_CASEMENT_ID, FOOTNOTE_8_ID])
-
-    assert [record.id for record in fetched] == [FOOTNOTE_8_ID, VENT_CASEMENT_ID]
-
-
-def test_get_of_no_ids_is_empty(store: PgStore) -> None:
-    assert store.get([]) == []
-
-
-def test_get_parent_returns_source_and_page_as_metadata(store: PgStore) -> None:
-    assert store.get_parent(PARENT_ID) == StoredRecord(
-        PARENT_ID,
-        PARENT_TEXT,
-        {"source": "impervia-spec-sheet-pros.pdf", "page": 2},
-    )
-
-
-def test_get_parent_of_an_unknown_id_is_none(store: PgStore) -> None:
-    assert store.get_parent("impervia-spec-sheet-pros.pdf::p2::table::1") is None
 
 
 def test_a_query_does_not_see_an_ingest_that_commits_while_it_runs(

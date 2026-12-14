@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from functools import cache, cached_property
 from typing import TYPE_CHECKING, Literal, Protocol
 
+from catalog_rag.tokens import TokenCounter
+
 # Importing sentence-transformers loads torch, about 5 seconds, so it is
 # imported for type hints only here and for real on the first model load.
 # Chunking, storage and the unit tests import this module without paying that.
@@ -131,7 +133,7 @@ class InputTooLongError(ValueError):
         self.limit = limit
 
 
-class Embedder(Protocol):
+class Embedder(TokenCounter, Protocol):
     """Turns chunks and questions into vectors of one model.
 
     Chunking, storage and query depend on these members only, so they never
@@ -147,15 +149,6 @@ class Embedder(Protocol):
     @property
     def dimension(self) -> int:
         """Length of every vector."""
-        ...
-
-    @property
-    def max_input_tokens(self) -> int:
-        """The most tokens a chunk text may have, as counted by count_tokens."""
-        ...
-
-    def count_tokens(self, text: str) -> int:
-        """Count the tokens of a text, without special tokens or prefixes."""
         ...
 
     def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
