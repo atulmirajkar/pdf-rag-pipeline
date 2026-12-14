@@ -132,6 +132,69 @@ Text over the window raises instead of being silently truncated.
 
 **Ids are stable**: `<source>::p<page>::<kind>::<index>`, such as `impervia-spec-sheet-pros.pdf::p2::table_row::9`, with `source` the path under `docs/`, so two `spec.pdf` files in different folders cannot overwrite each other.
 
+## Storage
+
+**Two tables per store: the chunks, and the whole tables they come from.**
+Postgres 16 with pgvector holds a store in `chunks` and `chunks_parents`.
+`--table chunks_e5_small` names another store, so a second embedding model never shares a table with the first.
+
+| Table            | Column      | Type               | What it holds                                                                           |
+| ---------------- | ----------- | ------------------ | --------------------------------------------------------------------------------------- |
+| `chunks`         | `id`        | `text` primary key | the stable id, such as `defender-series-vinyl-windows-spec-sheet.pdf::p2::table_row::1` |
+|                  | `text`      | `text`             | the display text, without the context prefix                                            |
+|                  | `metadata`  | `jsonb`            | citation, kind and links, below                                                         |
+|                  | `embedding` | `vector(384)`      | the vector of the prefixed text, sized by the model, never hardcoded                    |
+| `chunks_parents` | `id`        | `text` primary key | such as `defender-series-vinyl-windows-spec-sheet.pdf::p2::table::0`                    |
+|                  | `text`      | `text`             | the whole table as markdown, 1580 characters for Defender's, not embedded               |
+|                  | `metadata`  | `jsonb`            | `source` and `page`                                                                     |
+
+**Metadata carries the citation and the links a query follows.**
+The row of Impervia p1 that holds the `73x more impact resistant` claim is stored as:
+
+```json
+{
+    "source": "impervia-spec-sheet-pros.pdf",
+    "page": 1,
+    "kind": "body",
+    "section": "Revolutionary hardware",
+    "parent_id": null,
+    "footnote_ids": [
+        "impervia-spec-sheet-pros.pdf::p3::footnote::1",
+        "impervia-spec-sheet-pros.pdf::p3::footnote::2"
+    ],
+    "ocr": false,
+    "embedding_model": "bge-small@5c38ec7c405ec4b44b94cc5a9bb96e735b38267a"
+}
+```
+
+| Key               | Meaning                                                                           | On `docs/`                                   |
+| ----------------- | --------------------------------------------------------------------------------- | -------------------------------------------- |
+| `source`, `page`  | the citation: the path under `docs/` and the 1-based page                         | every row                                    |
+| `kind`            | `body`, `table_row` or `footnote`                                                 | 25, 17 and 24 rows                           |
+| `section`         | the heading the chunk sits under, `null` for rows and footnotes                   | `Revolutionary hardware`                     |
+| `parent_id`       | a table row's whole table in `chunks_parents`, attached when two results share it | `...::p2::table::0`                          |
+| `footnote_ids`    | the footnote chunks a claim cites, attached under it                              | footnote 2, `ASTM D256`, under the 73x claim |
+| `ocr`             | the page had no text layer and was OCR'd                                          | `false` on both PDFs                         |
+| `embedding_model` | the model name and pinned revision that made the vector                           | `bge-small@5c38ec7...`                       |
+
+Metadata stays in one `jsonb` column rather than a column per key, because the provided `Chunk` already carries it as a dict and a filter on `source` scans a few thousand rows in milliseconds.
+A key that later needs an index can become a generated column without changing the writers.
+
+**Exact cosine search, no vector index.**
+A search takes 10 ms at 6609 chunks, and the default HNSW index dropped Q5's answer in 3 of 5 builds.
+
+**One transaction per ingest, under an advisory lock.**
+It upserts on `id` and deletes the ids this run no longer produced, because upserting alone left stale rows after re-chunking.
+A file that fails to convert keeps its previous rows.
+
+**The model is checked on every write and query.**
+Mixing two models' vectors gives meaningless scores, and bge-small and e5-small both give 384 values, so the dimension alone cannot catch it; a mismatch is an error naming `--rebuild`.
+
+**A query reads one snapshot.**
+Its reads run in one read-only transaction, so a concurrent ingest can never point a result at another chunk's footnote.
+
+**An in-memory store implements the same `Store` protocol**, so the query logic is tested without a database and `--store memory` gives the same ranking as Postgres.
+
 ## Retrieval
 
 **Dense search plus an identifier lane.**
@@ -154,15 +217,6 @@ Merging near-duplicate chunks across editions merged 13 of 55 pairs whose values
 **Embedder: `BAAI/bge-small-en-v1.5`**, 384 dimensions, CPU, pinned revision.
 Four small models were compared; on the answer key all four rank the first fact of every question in their top 3, and bge-small ranks it first for all 8, so the answer key does not separate them and the default stays the cheapest strong one.
 
-## Storage
-
-- Postgres with pgvector, one `chunks` table and one `chunks_parents` table per store; `--table` selects another store, one per embedding model.
-- Exact cosine search, no vector index: 10 ms at 6609 chunks, and the default HNSW index dropped Q5's answer in 3 of 5 builds.
-- One transaction per ingest under an advisory lock: upsert on id, delete ids this run no longer produced (upsert alone left stale rows after re-chunking), and keep the rows of a file that failed to convert.
-- The model name and revision are stored on every row and checked on every write and query; mixing two models' vectors gives meaningless scores, so a mismatch is an error naming `--rebuild`.
-- A query's reads run in one read-only snapshot, so a concurrent ingest can never point a result at another chunk's footnote.
-- The same `Store` protocol has an in-memory implementation, so query logic is tested without a database and `--store memory` gives the same ranking.
-
 ## Tradeoffs and known limits
 
 - **Scanned pages:** pages without a text layer are OCR'd and flagged `ocr: true`, but 13 % of numeric cells in OCR'd tables come out visibly broken, against 0 % on text pages.
@@ -178,8 +232,9 @@ Four small models were compared; on the answer key all four rank the first fact 
 ## What I would improve next
 
 1. A larger evaluation set from real sales questions, including table questions on scanned sheets and more negatives, tracked as hit rate, MRR and latency on every change.
-2. A FastAPI service with `/query` and `/ingest`, models loaded once, request validation and structured errors.
-3. An answer step on Azure OpenAI through LangChain that cites the returned source and page and refuses when the gate refuses; Azure OpenAI embeddings behind the existing `Embedder` protocol with batching, retries and a dimension check.
-4. Recover footnote markers inside tables from the PDF's own text spans, where Docling drops them.
-5. Metadata filters by product line, and a preference for the newest edition when two documents disagree.
-6. Incremental ingest by content hash, an HNSW index once the corpus outgrows exact search, CI, a Dockerfile and deployment on Azure.
+2. A FastAPI service with models loaded once at startup (a query is about 4 s today, of which about 0.5 s is the work), request validation, rate limiting and structured errors; `/query` answers directly, `/ingest` starts a job and returns its id.
+3. An answer step on Azure OpenAI through LangChain that cites the returned source and page, and refuses when the gate refuses.
+4. Azure OpenAI embeddings behind the existing `Embedder` protocol, with batching, retries with backoff on its rate limits, and a dimension check.
+5. Ingest at scale: skip unchanged files by content hash, then per-file jobs on parallel workers, each file committed on its own.
+6. Search at scale: an HNSW index tuned on the evaluation set once the corpus outgrows exact search, and filters by product line.
+7. CI and deployment on Azure.
