@@ -5,7 +5,9 @@ A small take-home / pairing exercise for backend AI engineer candidates.
 ## Running the solution
 
 ```
-pip install -r requirements.txt      # Python 3.12; installs the package from src/ as well
+python3.12 -m venv .venv             # Python 3.12 or newer, tested on 3.12 and 3.14
+source .venv/bin/activate            # Windows: .venv\Scripts\activate
+pip install -r requirements.txt      # installs the package from src/ as well
 docker compose up -d --wait          # Postgres with pgvector
 python ingest.py                     # convert, chunk, embed and store docs/ (a second run changes nothing)
 python query.py "What is the maximum width of a Defender Series double-hung window?"

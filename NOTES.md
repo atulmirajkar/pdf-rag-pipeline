@@ -6,6 +6,8 @@ Every choice below was measured on the two PDFs in `docs/` and on a local robust
 ## Running it
 
 ```
+python3.12 -m venv .venv             # Python 3.12 or newer, tested on 3.12 and 3.14
+source .venv/bin/activate            # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 docker compose up -d --wait
 python ingest.py                     # convert, chunk, embed and write docs/ into Postgres
