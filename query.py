@@ -34,16 +34,19 @@ to it, each with its own citation; --json has the same response whole.
 import argparse
 import sys
 from collections.abc import Sequence
-from pathlib import Path
 
+from catalog_rag.cli_arguments import (
+    add_query_arguments,
+    add_store_arguments,
+    check_arguments,
+)
 from catalog_rag.cli_logging import configure_logging
-from catalog_rag.embeddings import DEFAULT_EMBEDDING_MODEL, MODELS
 from catalog_rag.huggingface_download import ModelUnavailableError
 from catalog_rag.output import response_json, text_lines
 from catalog_rag.pg_store import StoreUnavailableError
-from catalog_rag.rerank import DEFAULT_RERANKER, CrossEncoderReranker
-from catalog_rag.search import DEFAULT_K, QueryOptions, run_query
-from catalog_rag.store import DEFAULT_TABLE, StoreMismatchError
+from catalog_rag.rerank import CrossEncoderReranker
+from catalog_rag.search import QueryOptions, run_query
+from catalog_rag.store import StoreMismatchError
 from catalog_rag.store_opening import open_store
 
 
@@ -96,14 +99,7 @@ def _check_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> No
     """
     if not args.question.strip():
         parser.error("the question is empty")
-    if args.k < 1:
-        parser.error(f"-k must be 1 or more, got {args.k}")
-    # Each store has its own source of chunks, so a flag of the other store
-    # would be ignored silently.
-    if args.store == "memory" and args.table is not None:
-        parser.error("--table names a Postgres store, --store memory reads --docs")
-    if args.store == "postgres" and args.docs is not None:
-        parser.error("--docs is read with --store memory; ingest.py fills Postgres")
+    check_arguments(parser, args)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -113,38 +109,10 @@ def _parser() -> argparse.ArgumentParser:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("question", help="the question, in quotes")
-    parser.add_argument(
-        "-k", type=int, default=DEFAULT_K, help=f"results shown, {DEFAULT_K} by default"
-    )
-    parser.add_argument(
-        "--min-score",
-        type=float,
-        help="the reranker's answer threshold, "
-        f"{DEFAULT_RERANKER.min_score} by default; override it for experiments",
-    )
-    parser.add_argument(
-        "--table", help=f"the store's chunk table, {DEFAULT_TABLE} by default"
-    )
-    parser.add_argument(
-        "--embedding-model",
-        choices=sorted(MODELS),
-        help="check that the Postgres store was built with this model, "
-        "or embed --docs with it for --store memory; by default the model the "
-        f"Postgres store was built with, and {DEFAULT_EMBEDDING_MODEL} for "
-        "--store memory",
-    )
+    add_query_arguments(parser)
+    add_store_arguments(parser)
     parser.add_argument(
         "--json", action="store_true", help="print the whole response as JSON"
-    )
-    parser.add_argument(
-        "--store",
-        choices=["postgres", "memory"],
-        default="postgres",
-        help="the Postgres store filled by ingest.py, or --docs ingested now, "
-        "postgres by default",
-    )
-    parser.add_argument(
-        "--docs", type=Path, help="the docs folder for --store memory, docs/ by default"
     )
     return parser
 
