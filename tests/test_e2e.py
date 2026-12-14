@@ -1,11 +1,11 @@
-"""End-to-end tests: the answer key on docs/ with the real models and Postgres.
+"""End-to-end tests: the golden set on docs/ with the real models and Postgres.
 
 `docs/` is converted, chunked and embedded once per run by `ingest.py` into a
-throwaway store; every question then runs through `run_query` with
-bge-small and ms-marco-MiniLM, as `query.py` runs it.
-A fact counts when a result from the expected source and page, or one of the
-footnotes and tables shown under it, holds the expected text: a matching
-source and page alone can be a neighbouring paragraph.
+throwaway store; every question of eval/golden_set.json then runs once
+through `run_query` with bge-small and ms-marco-MiniLM, as `query.py` runs it.
+A fact counts when a result from its source and page, or one of the footnotes
+and tables shown under it, holds every term: a matching source and page alone
+can be a neighbouring paragraph.
 """
 
 import json
@@ -19,16 +19,11 @@ import ingest
 import query
 from catalog_rag import store_opening
 from catalog_rag.embeddings import Embedder, embedder_for_identity
+from catalog_rag.evaluation import Rate, score_question, summarize
+from catalog_rag.golden import DEFAULT_GOLDEN_SET, load_golden_set, result_rank
 from catalog_rag.pg_store import PgStore, connect, drop_store
 from catalog_rag.rerank import CrossEncoderReranker
-from catalog_rag.search import (
-    Expansion,
-    QueryResponse,
-    Result,
-    candidates,
-    question_identifiers,
-    run_query,
-)
+from catalog_rag.search import QueryResponse, run_query
 from catalog_rag.store import store_tables
 from catalog_rag.store_opening import open_store
 
@@ -39,55 +34,9 @@ IMPERVIA = "impervia-spec-sheet-pros.pdf"
 K = 5
 
 
-@dataclass(frozen=True, slots=True)
-class Fact:
-    """Text the answer needs, and where it must be cited."""
-
-    source: str
-    page: int
-    text: str
-
-
-# SAMPLE_QUESTIONS.md, one fact per expected source and page.
-ANSWER_KEY: dict[str, tuple[str, tuple[Fact, ...]]] = {
-    "Q1": (
-        "How many insulating air chambers can a Defender Series frame have?",
-        (Fact(DEFENDER, 1, "18"),),
-    ),
-    "Q2": (
-        "What is the maximum width of a Defender Series double-hung window?",
-        (Fact(DEFENDER, 2, "53.125"),),
-    ),
-    "Q3": (
-        "What warning applies to window screens on the Defender Series?",
-        (Fact(DEFENDER, 1, "will not stop"),),
-    ),
-    "Q4": (
-        "How much more impact-resistant is Impervia fiberglass than Andersen "
-        "Fibrex, and how was it tested?",
-        (Fact(IMPERVIA, 1, "73x"), Fact(IMPERVIA, 3, "ASTM D256")),
-    ),
-    "Q5": (
-        "What temperature range is Impervia fiberglass tested to?",
-        (Fact(IMPERVIA, 1, "-40"),),
-    ),
-    "Q6": (
-        "Which Impervia windows use the Easy-Slide Operator, and what is the "
-        "alternative?",
-        (Fact(IMPERVIA, 1, "Easy-Slide"), Fact(IMPERVIA, 2, "fold-away")),
-    ),
-    "Q7": (
-        "What is the FL approval number for the Impervia sliding patio door?",
-        (Fact(IMPERVIA, 2, "39352"),),
-    ),
-    "Q8": (
-        "Compare the solid frame colors offered by Defender Series and Impervia.",
-        # "Brown" alone also matches Impervia's hardware finishes on the same
-        # page, so Impervia's fact is a phrase only the frame color list holds.
-        (Fact(DEFENDER, 2, "Bronze"), Fact(IMPERVIA, 2, "Brown Exterior")),
-    ),
-}
-NEGATIVE = "What does a Defender Series window cost per square foot?"
+# The golden set, read once; ids such as "Q4" name the questions below.
+GOLDEN = load_golden_set(DEFAULT_GOLDEN_SET)
+BY_ID = {question.id: question for question in GOLDEN}
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,13 +51,6 @@ class Pipeline:
     def ask(self, question: str) -> QueryResponse:
         """Answer as `query.py` does."""
         return run_query(question, self.store, self.embedder, self.reranker)
-
-    def dense_ids(self, question: str) -> list[str]:
-        """The candidate pool by cosine, before reranking."""
-        vector = self.embedder.embed_query(question)
-        with self.store.read():
-            pool = candidates(self.store, vector, question_identifiers(question))
-        return [candidate.id for candidate in pool]
 
 
 @pytest.fixture(scope="module")
@@ -131,97 +73,75 @@ def pipeline(pg_url: str) -> Iterator[Pipeline]:
             drop_store(conn, tables)
 
 
-def holds(item: Result | Expansion, fact: Fact) -> bool:
-    return (
-        item.source == fact.source
-        and item.page == fact.page
-        and fact.text.lower() in item.text.lower()
-    )
+@pytest.fixture(scope="module")
+def answers(pipeline: Pipeline) -> dict[str, QueryResponse]:
+    """Ask every golden question once, for the tests below to share."""
+    return {question.id: pipeline.ask(question.text) for question in GOLDEN}
 
 
-def fact_rank(response: QueryResponse, fact: Fact) -> int | None:
-    """Rank of the first result that holds the fact itself or under it."""
-    for result in response.results:
-        if holds(result, fact) or any(holds(e, fact) for e in result.expansions):
-            return result.rank
-    return None
-
-
-@pytest.mark.parametrize("qid", sorted(ANSWER_KEY))
-def test_the_answer_key_question_is_answered_with_its_facts(
-    pipeline: Pipeline, qid: str
+@pytest.mark.parametrize("qid", [q.id for q in GOLDEN if q.answerable])
+def test_an_answerable_question_is_answered_with_its_facts(
+    answers: dict[str, QueryResponse], qid: str
 ) -> None:
-    question, facts = ANSWER_KEY[qid]
-
-    response = pipeline.ask(question)
+    response = answers[qid]
 
     assert response.answered
-    missing = [fact for fact in facts if fact_rank(response, fact) is None]
+    missing = [f for f in BY_ID[qid].facts if result_rank(response, f) is None]
     assert missing == []
 
 
+@pytest.mark.parametrize("qid", [q.id for q in GOLDEN if not q.answerable])
+def test_a_negative_is_refused_unless_recorded_as_a_known_failure(
+    answers: dict[str, QueryResponse], qid: str
+) -> None:
+    response = answers[qid]
+
+    # A known failure is asserted as recorded, so a fix of N5 or N6 fails
+    # here and its label is updated with it.
+    if BY_ID[qid].known_failure is not None:
+        assert response.answered, f"{qid} is now refused, update its label"
+        return
+    assert (response.answered, response.results) == (False, ())
+
+
+def test_mrr_over_every_fact_is_at_least_0_9(
+    answers: dict[str, QueryResponse],
+) -> None:
+    outcomes = [score_question(q, answers[q.id], [], 0.0) for q in GOLDEN]
+    overall = summarize(outcomes, K)[-1]
+
+    # 0.955 measured on docs/: Q6's Easy-Slide and Q8's Impervia colors rank 2nd.
+    assert overall.facts_in_top_k == Rate(22, 22)
+    assert overall.mrr is not None
+    assert overall.mrr >= 0.9
+
+
 def test_q8_cites_both_documents(pipeline: Pipeline) -> None:
-    response = pipeline.ask(ANSWER_KEY["Q8"][0])
+    response = pipeline.ask(BY_ID["Q8"].text)
 
     assert {r.source for r in response.results} == {DEFENDER, IMPERVIA}
 
 
 def test_q4_cites_the_impact_test_under_the_73x_claim(pipeline: Pipeline) -> None:
-    response = pipeline.ask(ANSWER_KEY["Q4"][0])
+    response = pipeline.ask(BY_ID["Q4"].text)
 
     claim = next(r for r in response.results if "73x" in r.text)
     footnotes = [e for e in claim.expansions if e.kind == "footnote"]
     assert any("ASTM D256" in e.text and e.page == 3 for e in footnotes)
 
 
-def test_the_price_question_is_refused(pipeline: Pipeline) -> None:
-    response = pipeline.ask(NEGATIVE)
-
-    assert (response.answered, response.results) == (False, ())
-
-
 def test_an_fl_number_question_ranks_its_row_first_and_is_answered(
     pipeline: Pipeline,
 ) -> None:
-    response = pipeline.ask("Which product is FL 17355?")
+    response = pipeline.ask(BY_ID["X2"].text)
 
     assert (response.answered, response.reason) == (True, "identifier")
     assert response.results[0].id == f"{DEFENDER}::p2::table_row::2"
 
 
-def test_harness_reports_hit_rate_and_mrr(pipeline: Pipeline) -> None:
-    # rank: of the result showing the fact; dense: of that result in the pool
-    # before reranking; rerank: its score.
-    lines = [f"{'Q':3} {'fact':14} {'rank':>4} {'dense':>5} {'rerank':>7} answered"]
-    reciprocal: list[float] = []
-    for qid, (question, facts) in sorted(ANSWER_KEY.items()):
-        response = pipeline.ask(question)
-        dense = pipeline.dense_ids(question)
-        for fact in facts:
-            rank = fact_rank(response, fact)
-            reciprocal.append(1 / rank if rank else 0.0)
-            shown = response.results[rank - 1] if rank else None
-            lines.append(
-                f"{qid:3} {fact.text:14} {rank or '-':>4} "
-                f"{dense.index(shown.id) + 1 if shown else '-':>5} "
-                f"{shown.rerank_score if shown else float('nan'):7.2f} "
-                f"{response.answered}"
-            )
-    mrr = sum(reciprocal) / len(reciprocal)
-    hits = sum(r > 0 for r in reciprocal)
-    lines.append(f"facts in the top {K}: {hits}/{len(reciprocal)}, MRR {mrr:.2f}")
-    print("\n" + "\n".join(lines))
-
-    # Every fact is found; Q8's Impervia colors rank 2nd, measured.
-    assert hits == len(reciprocal)
-    assert mrr >= 0.9
-
-
-# Answer-key questions, an identifier question and the negative case.
+# The answer key, an identifier question and the price question.
 PARITY_QUESTIONS = [
-    *(question for question, _ in ANSWER_KEY.values()),
-    "Which product is FL 17355?",
-    NEGATIVE,
+    BY_ID[qid].text for qid in (*(f"Q{n}" for n in range(1, 9)), "X2", "N1")
 ]
 
 
@@ -246,7 +166,13 @@ def test_the_memory_store_answers_like_postgres(pipeline: Pipeline) -> None:
 def test_a_store_of_another_model_is_refused(
     pipeline: Pipeline, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    argv = [NEGATIVE, "--table", pipeline.table, "--embedding-model", "e5-small"]
+    argv = [
+        BY_ID["N1"].text,
+        "--table",
+        pipeline.table,
+        "--embedding-model",
+        "e5-small",
+    ]
 
     assert query.main(argv) == 1
     err = capsys.readouterr().err
@@ -272,7 +198,7 @@ def test_an_e5_store_is_queried_with_e5_without_a_flag(
         assert ingest.main(argv) == 0
         capsys.readouterr()
 
-        question = ANSWER_KEY["Q2"][0]
+        question = BY_ID["Q2"].text
         assert query.main([question, "--table", tables.chunks, "--json"]) == 0
         data = json.loads(capsys.readouterr().out)
     finally:
