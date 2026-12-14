@@ -19,7 +19,7 @@ pytest -m e2e                        # only the answer key, end to end on the re
 ```
 
 The first run downloads about 650 MB of models from Hugging Face (Docling's layout models, the embedder and the reranker), after which everything runs offline on CPU.
-Measured on a clean clone: `pip install` 63 s, first ingest 59 s with the downloads and 16 s after, each `query.py` call about 5 s, most of it loading the two models.
+Measured on a clean clone: `pip install` 63 s, first ingest 59 s with the downloads and 16 s after, each `query.py` call about 4 s, most of it importing torch and loading the two models from the local cache.
 Running `ingest.py` again writes the same 66 chunks and deletes nothing.
 `python screen.py` still works and fills the provided skeleton from the same package.
 `README.md` also shows how to run the same commands in Docker, with no local Python setup.

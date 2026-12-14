@@ -12,6 +12,7 @@ from functools import cached_property
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from catalog_rag.embeddings import Tokenizer
+from catalog_rag.huggingface_cache import load_cached_first
 
 # Importing sentence-transformers loads torch, about 5 seconds, so it is
 # imported for type hints only here and for real on the first model load.
@@ -116,6 +117,7 @@ def load_cross_encoder(spec: RerankerSpec) -> PairScorer:
     for Q2 against the Defender Double-Hung row.
     If a later release defaulted to a sigmoid, every score would fall between
     0 and 1, and the 3.5 threshold would refuse every question without error.
+    A cached model loads without asking the Hub, see load_cached_first.
 
     Args:
         spec: The reranker to load.
@@ -129,15 +131,19 @@ def load_cross_encoder(spec: RerankerSpec) -> PairScorer:
     # mypy reads the CrossEncoder class as Any in sentence-transformers 6.3.0,
     # although its base classes are typed, so this typed variable is what
     # checks that the model has what the reranker uses.
-    model: PairScorer = CrossEncoder(
-        spec.model_id,
-        revision=spec.revision,
-        device="cpu",
-        trust_remote_code=False,
-        model_kwargs={"dtype": "float32"},
-        activation_fn=nn.Identity(),
-    )
-    return model
+    def load(local_files_only: bool) -> PairScorer:
+        model: PairScorer = CrossEncoder(
+            spec.model_id,
+            revision=spec.revision,
+            device="cpu",
+            trust_remote_code=False,
+            model_kwargs={"dtype": "float32"},
+            activation_fn=nn.Identity(),
+            local_files_only=local_files_only,
+        )
+        return model
+
+    return load_cached_first(load)
 
 
 class CrossEncoderReranker:

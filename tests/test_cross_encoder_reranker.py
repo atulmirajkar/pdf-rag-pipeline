@@ -181,6 +181,7 @@ def test_loader_uses_cpu_pinned_revision_float32_and_raw_logits(
         "device": "cpu",
         "trust_remote_code": False,
         "model_kwargs": {"dtype": "float32"},
+        "local_files_only": True,
     }
 
 

@@ -147,7 +147,7 @@ def test_model_without_a_dimension_raises() -> None:
         _ = embedder.dimension
 
 
-def test_loader_uses_cpu_pinned_revision_float32_and_no_remote_code(
+def test_loader_uses_cpu_pinned_revision_float32_no_remote_code_and_the_cache(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     received: dict[str, object] = {}
@@ -168,6 +168,7 @@ def test_loader_uses_cpu_pinned_revision_float32_and_no_remote_code(
         "device": "cpu",
         "trust_remote_code": False,
         "model_kwargs": {"dtype": "float32"},
+        "local_files_only": True,
     }
 
 

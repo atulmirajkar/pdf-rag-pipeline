@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from functools import cache, cached_property
 from typing import TYPE_CHECKING, Literal, Protocol
 
+from catalog_rag.huggingface_cache import load_cached_first
 from catalog_rag.tokens import TokenCounter
 
 # Importing sentence-transformers loads torch, about 5 seconds, so it is
@@ -219,6 +220,7 @@ def load_sentence_transformer(spec: EmbeddingSpec) -> "SentenceTransformer":
     gte-small ships float16 weights and loads as float16 unless told
     otherwise, which is much slower on a CPU.
     Remote code would run Python from the model repository, so it stays off.
+    A cached model loads without asking the Hub, see load_cached_first.
 
     Args:
         spec: The model to load.
@@ -228,13 +230,17 @@ def load_sentence_transformer(spec: EmbeddingSpec) -> "SentenceTransformer":
     """
     from sentence_transformers import SentenceTransformer
 
-    return SentenceTransformer(
-        spec.model_id,
-        revision=spec.revision,
-        device="cpu",
-        trust_remote_code=False,
-        model_kwargs={"dtype": "float32"},
-    )
+    def load(local_files_only: bool) -> "SentenceTransformer":
+        return SentenceTransformer(
+            spec.model_id,
+            revision=spec.revision,
+            device="cpu",
+            trust_remote_code=False,
+            model_kwargs={"dtype": "float32"},
+            local_files_only=local_files_only,
+        )
+
+    return load_cached_first(load)
 
 
 class SentenceTransformerEmbedder:
