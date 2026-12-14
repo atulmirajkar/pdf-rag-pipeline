@@ -4,6 +4,8 @@ A fact is a source, a page and the words that must appear together, not a
 chunk id: ids such as "impervia-spec-sheet-pros.pdf::p2::table_row::2" are
 positions that a chunking change renumbers, while Impervia page 3 holding
 "ASTM D256" stays true.
+The module loads the labelled questions and finds a fact in the printed
+results of a query.
 """
 
 import json
@@ -11,6 +13,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, TypeGuard, get_args
+
+from catalog_rag.search import QueryResponse
 
 # What a question exercises, one per question so the per-category rows of a
 # report add up to the total.
@@ -94,6 +98,84 @@ class GoldenQuestion:
     def answerable(self) -> bool:
         """Whether the documents hold the answer, so the gate should answer."""
         return bool(self.facts)
+
+
+@dataclass(frozen=True, slots=True)
+class FoundAt:
+    """Where a fact shows in the printed results.
+
+    Attributes:
+        rank: The number of the result that shows it, printed as "#1" by
+            query.py; the rank after reranking and expansion.
+        shown_in: None when the result's own text holds the fact, otherwise
+            the id of the footnote or table printed under that result, such
+            as "impervia-spec-sheet-pros.pdf::p3::footnote::1" for Q4's
+            ASTM D256 under its 73x claim.
+    """
+
+    rank: int
+    shown_in: str | None
+
+
+def holds(source: str, page: int, text: str, fact: Fact) -> bool:
+    """Whether a chunk at a source and page holds every term of a fact.
+
+    The source and page must match too, because the words can be right in
+    the wrong place: "Brown" is both an Impervia frame color and a hardware
+    finish on page 2, and the Canada ENERGY STAR sentence is in both PDFs.
+
+    Args:
+        source: The chunk's file, such as "impervia-spec-sheet-pros.pdf".
+        page: The chunk's 1-based page.
+        text: The chunk's text, as printed.
+        fact: The fact to look for.
+
+    Returns:
+        True when source and page match and every term is in the text,
+        ignoring case.
+
+    Example:
+        >>> fact = Fact("impervia.pdf", 3, ("ASTM D256",))
+        >>> holds("impervia.pdf", 3, "... using astm d256, Method C.", fact)
+        True
+        >>> holds("impervia.pdf", 1, "... using ASTM D256, Method C.", fact)
+        False
+    """
+    lowered = text.lower()
+    return (
+        source == fact.source
+        and page == fact.page
+        and all(term.lower() in lowered for term in fact.terms)
+    )
+
+
+def result_rank(response: QueryResponse, fact: Fact) -> FoundAt | None:
+    """Find the first printed result that shows a fact, in it or under it.
+
+    A footnote or table has no rank of its own in the output, it is printed
+    under the result that links it, so a fact found there takes that
+    result's rank.
+    For Q4, footnote 2 ("... using ASTM D256, Method C.") would be 8th by
+    cosine alone, but the 73x claim ranks first and prints it, so ASTM D256
+    is at rank 1.
+
+    Args:
+        response: From run_query; a refused question has no results.
+        fact: The fact to look for.
+
+    Returns:
+        The rank and where in the result the fact is, or None when no
+        printed result shows it.
+    """
+    for result in response.results:
+        # The result's own text, such as the 73x claim.
+        if holds(result.source, result.page, result.text, fact):
+            return FoundAt(result.rank, None)
+        # A footnote or table printed under it, such as footnote 2.
+        for expansion in result.expansions:
+            if holds(expansion.source, expansion.page, expansion.text, fact):
+                return FoundAt(result.rank, expansion.id)
+    return None
 
 
 def load_golden_set(path: Path) -> tuple[GoldenQuestion, ...]:
