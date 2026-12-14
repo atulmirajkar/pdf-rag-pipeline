@@ -68,13 +68,17 @@ def test_page_that_starts_with_a_table_has_no_section_before_its_heading() -> No
 
 
 def test_heading_without_body_is_kept_as_an_empty_section() -> None:
-    # Defender p2 writes `## Grilles` right before `## Window Hardware`; the
-    # merge of short sections keeps its text.
-    sections = split_sections(linked_body(DEFENDER, 2))
-    headings = [section.heading for section in sections]
-    grilles = headings.index("Grilles")
-    assert sections[grilles] == Section(heading="Grilles", units=(), tables=())
-    assert headings[grilles + 1] == "Window Hardware"
+    # The 250 Series fixed manual's pages open with a title right above a
+    # subtitle; the merge of short sections keeps the title's text.
+    sections = split_sections(
+        "## 250 Series Fixed Frame Windows\n\n"
+        "## Glazing Performance - Total Unit\n\n"
+        "Values are calculated based on NFRC 100/200."
+    )
+    assert sections[0] == Section(
+        heading="250 Series Fixed Frame Windows", units=(), tables=()
+    )
+    assert sections[1].heading == "Glazing Performance - Total Unit"
 
 
 def test_footnotes_are_not_units() -> None:

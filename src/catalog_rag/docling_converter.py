@@ -35,6 +35,11 @@ and 24 extra Pella PDFs found:
 - Dot leaders in manuals' tables of contents, over a hundred dots per line.
 - "See back cover for disclosures" lines on two spec sheets.
 - Compounds split by a line break inside a table cell, `Double- Hung`.
+
+Before the export, a section header that Docling reads one band early in a
+label-band layout moves after the items beside the label above it, so on
+Impervia p2 the frame colors come before `## Window Hardware` (see
+`docling_reading_order`).
 """
 
 from collections.abc import Sequence
@@ -43,6 +48,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from catalog_rag.convert import PageMarkdown, convert_with_ocr_retry
+from catalog_rag.docling_reading_order import Box, label_band_order
 from catalog_rag.repairs import (
     collapse_dot_leaders,
     rejoin_split_compounds,
@@ -110,6 +116,8 @@ class DoclingConverter:
                 converter.convert(path, page_range=page_range).document
                 for page_range in page_ranges(page_numbers)
             ]
+        for document in documents:
+            _reorder_label_bands(document)
         return [
             PageMarkdown(
                 page_number=number, markdown=_page_markdown(document, number), ocr=ocr
@@ -192,6 +200,138 @@ def _build_document_converter(ocr: bool) -> "DocumentConverter":
     return DocumentConverter(
         format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)}
     )
+
+
+# A top-level item's position in `document.body.children` and its box on one
+# page, such as (57, Box(True, 648, 743, 228, 237)) for Impervia p2's
+# `## Window Hardware`.
+type _PlacedItem = tuple[int, Box]
+
+
+def _reorder_label_bands(document: "DoclingDocument") -> None:
+    """Move each section header Docling reads one band early, in place.
+
+    What Docling hands over: a `DoclingDocument` keeps its items in lists by
+    kind (`texts`, `pictures`, `tables`, `groups` for lists), each with a
+    label such as `section_header`, its text, and a box per page it sits on.
+    The reading order is a separate list, `document.body.children`, of
+    references to the top-level items, such as `#/texts/55`.
+    `export_to_markdown` walks that list from start to end, so the order of
+    the list is the order of the markdown, and changing it is the whole fix.
+
+    The problem, Impervia p2: the right half prints a narrow label column
+    beside the content each label describes.
+    Docling's list holds, at positions 55 to 62:
+
+        55  Color & Finishes       x 648-730   y 37-46
+        56  Frame Colors           x 648-672   y 60-76
+        57  ## Window Hardware     x 648-743   y 228-237   read too early
+        58  powder-coat text       x 749-1153  y 63-80
+        59  Solid-Color picture    x 747-1042  y 92-148
+        60  ## Dual-Color:         x 749-782   y 159-164
+        61  dual-color picture     x 747-983   y 167-220
+        62  Casement & Awning ...  x 648-1163  y 251-291
+
+    The items at 58 to 61 sit beside `Frame Colors`, above `Window Hardware`,
+    yet come after it, so the frame colors land under `## Window Hardware`.
+    After the move, 57 to 61 hold the powder-coat text, the Solid-Color
+    picture, `Dual-Color:`, the dual-color picture and `Window Hardware`.
+
+    Sorting a page by y instead would interleave the two halves of a two-up
+    spread, such as Defender p2's `Screens 4` (x 603) and `Window Hardware`
+    (x 27) both at y 390, which Docling reads correctly; so only the headers
+    `label_band_order` finds are moved and every other item keeps its place.
+
+    Args:
+        document: A converted document, changed in place.
+    """
+    children = document.body.children
+    for page_number in sorted(document.pages):
+        # Step 1: the page's top-level items with their boxes, in Docling's
+        # order.
+        # Impervia p2: the 50 items at positions 26 to 75, the right half's
+        # listed above.
+        placed: list[_PlacedItem] = _page_boxes(document, page_number)
+        # Step 2: the corrected order, as indexes into `placed`.
+        # Impervia p2: the items at positions 55 to 62 come out as 55, 56, 58,
+        # 59, 60, 61, 57, 62, Window Hardware after the dual-color picture.
+        order: list[int] = label_band_order([box for _slot, box in placed])
+        # Step 3: write the references back into the positions this page's
+        # items already held, in the new order.
+        # Nothing is added or removed and other pages' positions are not
+        # touched, so a page converted alone reads the same as within its file.
+        refs = [children[slot] for slot, _box in placed]
+        for (slot, _box), index in zip(placed, order, strict=True):
+            children[slot] = refs[index]
+
+
+def _page_boxes(document: "DoclingDocument", page_number: int) -> list[_PlacedItem]:
+    """Find a page's top-level items and the one box each covers.
+
+    The box is the union of the item's own box and those of everything inside
+    it on the page, because the export writes an item with its parts and a
+    move must carry them together.
+    Impervia p2's `Solid-Color:` picture (`#/pictures/15`) has no text of its
+    own; the label and the six color names printed on it are its children, so
+    its box spans them all, x 747-1042, y 92-148.
+    A list is a group without a box of its own, so its box is its items'.
+
+    Docling measures y up from the bottom of the page; the box is turned to
+    measure down from the top, so a smaller top is higher on the page and
+    reads first, as `label_band_order` expects.
+
+    Args:
+        document: A converted document.
+        page_number: 1-based page number.
+
+    Returns:
+        Each item's position in `document.body.children` with its box in
+        points from the page's top left, in reading order; items without a box
+        on the page, such as those of other pages, are left out.
+    """
+    from docling_core.types.doc.items.node import DocItem
+    from docling_core.types.doc.labels import DocItemLabel
+
+    height = document.pages[page_number].size.height
+    placed: list[_PlacedItem] = []
+    for slot, ref in enumerate(document.body.children):
+        node = ref.resolve(document)
+        # Step 1: collect the boxes of the item and its parts on this page.
+        # `iterate_items` from the item walks into groups and pictures, so
+        # the Solid-Color picture yields itself and its seven text parts.
+        edges: list[tuple[float, float, float, float]] = []
+        parts = document.iterate_items(
+            root=node, with_groups=True, traverse_pictures=True, page_no=page_number
+        )
+        for part, _level in parts:
+            # A group has no box; its items, which are `DocItem`s, do.
+            if not isinstance(part, DocItem):
+                continue
+            for prov in part.prov:
+                if prov.page_no == page_number:
+                    box = prov.bbox.to_top_left_origin(page_height=height)
+                    edges.append((box.l, box.r, box.t, box.b))
+        # Step 2: an item with nothing on this page belongs to another page.
+        if not edges:
+            continue
+        # Step 3: one box around all its parts; only Docling's section headers
+        # may move, so the label is kept.
+        heading = (
+            isinstance(node, DocItem) and node.label == DocItemLabel.SECTION_HEADER
+        )
+        placed.append(
+            (
+                slot,
+                Box(
+                    heading=heading,
+                    left=min(edge[0] for edge in edges),
+                    right=max(edge[1] for edge in edges),
+                    top=min(edge[2] for edge in edges),
+                    bottom=max(edge[3] for edge in edges),
+                ),
+            )
+        )
+    return placed
 
 
 def _page_markdown(document: "DoclingDocument", page_number: int) -> str:

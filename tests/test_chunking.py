@@ -16,7 +16,7 @@ from catalog_rag.chunking import (
 )
 from catalog_rag.sections import Section, split_sections
 
-DEFENDER = "defender-series-vinyl-windows-spec-sheet.pdf"
+IMPERVIA = "impervia-spec-sheet-pros.pdf"
 
 
 @pytest.mark.parametrize(
@@ -248,14 +248,16 @@ def test_section_without_units_gives_no_chunk(section: Section) -> None:
     assert body_chunks([section], SMALL) == ()
 
 
-def test_defender_page_2_merges_its_short_sections() -> None:
-    chunks = body_chunks(split_sections(linked_body(DEFENDER, 2)), BGE_SMALL)
-    first = chunks[0]
-    # 25 tokens before the first heading, then `Grilles` without body, then
-    # `Window Hardware`: 60 tokens, over min_tokens.
-    assert first.section == "Grilles / Window Hardware"
-    assert first.text.startswith('Window sizes available in 1/8" increments\n\n')
-    assert "Grilles are color-matched to the interior and exterior frame color." in (
-        first.text
+def test_impervia_page_2_merges_its_short_sections() -> None:
+    chunks = body_chunks(split_sections(linked_body(IMPERVIA, 2)), BGE_SMALL)
+    # `Additional Glass Options` is 30 fake tokens, under min_tokens 40, so it
+    # merges with `Foam Insulation Options` (11); at 41 the merge stops before
+    # `Color & Finishes`.
+    glass = next(chunk for chunk in chunks if "Tempered glass" in chunk.text)
+    assert glass.section == "Additional Glass Options / Foam Insulation Options"
+    assert glass.text.startswith("Tempered glass")
+    assert glass.text.endswith(
+        "Optional foam-insulated frame and sash are available to increase "
+        "energy efficiency."
     )
     assert all(chunk.text for chunk in chunks)
