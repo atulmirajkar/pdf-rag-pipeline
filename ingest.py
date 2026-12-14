@@ -118,11 +118,13 @@ def _parser() -> argparse.ArgumentParser:
         default=DEFAULT_DOCS,
         help="the folder to ingest, docs/ by default",
     )
+    # Docling is the only converter a run needs: pymupdf4llm interleaves the
+    # halves of two-up pages such as Impervia p2, so --help does not offer it.
     parser.add_argument(
         "--converter",
         choices=sorted(CONVERTERS),
         default=DEFAULT_CONVERTER,
-        help=f"the PDF converter, {DEFAULT_CONVERTER} by default",
+        help=argparse.SUPPRESS,
     )
     parser.add_argument(
         "--embedding-model",

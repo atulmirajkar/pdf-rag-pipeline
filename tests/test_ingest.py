@@ -204,7 +204,6 @@ def help_text(capsys: pytest.CaptureFixture[str]) -> str:
     "default",
     [
         "--docs DOCS the folder to ingest, docs/ by default",
-        "the PDF converter, docling by default",
         "the model that sizes and embeds the chunks, bge-small by default",
         "the store's chunk table, chunks by default",
     ],
@@ -213,6 +212,21 @@ def test_help_states_each_default(
     default: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert default in help_text(capsys)
+
+
+def test_help_does_not_offer_a_converter_choice(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Docling is the only converter a run needs; pymupdf4llm stays registered
+    # for the comparison harness, so --help does not offer it as a switch.
+    assert "converter" not in help_text(capsys)
+
+
+def test_converter_flag_still_parses_with_docling_as_default() -> None:
+    parser = ingest._parser()
+
+    assert parser.parse_args([]).converter == "docling"
+    assert parser.parse_args(["--converter", "docling"]).converter == "docling"
 
 
 def test_help_shows_the_example_commands(capsys: pytest.CaptureFixture[str]) -> None:
