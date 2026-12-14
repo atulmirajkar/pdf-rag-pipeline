@@ -12,12 +12,7 @@ pip install -r requirements.txt
 docker compose up -d --wait
 python ingest.py                     # convert, chunk, embed and write docs/ into Postgres
 python query.py "What is the FL approval number for the Impervia sliding patio door?"
-python query.py --json "..."         # the whole response, with scores and attached footnotes and tables
-python query.py --store memory "..." # no database: ingests docs/ in the process, about 18 s per call
-python ingest.py --help              # every option with its default, and example commands
-python query.py --help               # the same, and what each part of a result means
 pytest                               # all tests; the Postgres ones skip when the database is down
-pytest -m e2e                        # only the answer key, end to end on the real models and Postgres
 ```
 
 The first run downloads about 650 MB of models from Hugging Face (Docling's layout models, the embedder and the reranker), after which everything runs offline on CPU.
@@ -25,6 +20,19 @@ Measured on a clean clone: `pip install` 63 s, first ingest 59 s with the downlo
 Running `ingest.py` again writes the same 66 chunks and deletes nothing.
 `python screen.py` still works and fills the provided skeleton from the same package.
 `README.md` also shows how to run the same commands in Docker, with no local Python setup.
+
+### Other useful commands
+
+```
+python ingest.py --help              # every option with its default, and example commands
+python ingest.py --dump-chunks       # every chunk and table as JSON lines, embedding and writing nothing
+python query.py --help               # the same, and what each part of a result means
+python query.py --json "..."         # the whole response, with scores and attached footnotes and tables
+python query.py --store memory "..." # no database: ingests docs/ in the process, about 18 s per call
+pytest -m e2e                        # only the answer key, end to end on the real models and Postgres
+```
+
+`--dump-chunks` prints the chunks on stdout and a count per source, page and kind on stderr, so `python ingest.py --dump-chunks > chunks.jsonl` keeps the chunks and shows the counts.
 
 ### Reading a query result
 
@@ -74,17 +82,17 @@ The code lives in `src/catalog_rag/`; `ingest.py`, `query.py` and `screen.py` ar
 
 Answer key on Postgres, from a clean clone:
 
-| Question | Expected | Rank of the expected chunk |
-|----------|----------|----------------------------|
-| Q1 air chambers | Defender p1 | 1 |
-| Q2 double-hung width | Defender p2, table row | 1 |
-| Q3 screen warning | Defender p1, footnote 4 | 1 |
-| Q4 73x and its test | Impervia p1 and p3 footnote 2 | 1 and 3, and footnote 2 is also attached under the rank-1 claim |
-| Q5 temperature range | Impervia p1 | 1 |
-| Q6 Easy-Slide and fold-away crank | Impervia p1 and p2 | 2 and 1 |
-| Q7 sliding patio door FL number | Impervia p2, table row | 1, with the two- and three-panel rows at 2 and 3 |
-| Q8 frame colors | both documents, p2 | Defender 1, Impervia 2 |
-| Negative: price per square foot | nothing | "No relevant results" (best score -0.65) |
+| Question                          | Expected                      | Rank of the expected chunk                                      |
+| --------------------------------- | ----------------------------- | --------------------------------------------------------------- |
+| Q1 air chambers                   | Defender p1                   | 1                                                               |
+| Q2 double-hung width              | Defender p2, table row        | 1                                                               |
+| Q3 screen warning                 | Defender p1, footnote 4       | 1                                                               |
+| Q4 73x and its test               | Impervia p1 and p3 footnote 2 | 1 and 3, and footnote 2 is also attached under the rank-1 claim |
+| Q5 temperature range              | Impervia p1                   | 1                                                               |
+| Q6 Easy-Slide and fold-away crank | Impervia p1 and p2            | 2 and 1                                                         |
+| Q7 sliding patio door FL number   | Impervia p2, table row        | 1, with the two- and three-panel rows at 2 and 3                |
+| Q8 frame colors                   | both documents, p2            | Defender 1, Impervia 2                                          |
+| Negative: price per square foot   | nothing                       | "No relevant results" (best score -0.65)                        |
 
 With the 24 extra PDFs ingested as well (5338 chunks), every answer-key fact is still in the top 5, with MRR 0.76 by fact.
 On 30 probe questions written for the larger corpus, the right chunk is in the top 5 for 15 of 19 answerable ones, and 9 of 11 unanswerable ones are refused.

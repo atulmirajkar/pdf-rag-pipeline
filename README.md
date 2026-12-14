@@ -16,6 +16,7 @@ pytest                               # all tests; the Postgres ones skip when th
 ```
 
 The first run downloads about 650 MB of models and takes about a minute; later queries take about 4 s on CPU.
+Other useful commands, such as `--help`, `--dump-chunks` and `--json`, and how to read a query result are in `NOTES.md`.
 
 Or run the Python side in Docker too, with no local Python setup (a 2 GB image with CPU-only torch, built on the first run):
 
