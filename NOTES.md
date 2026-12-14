@@ -16,6 +16,9 @@ pytest                               # all tests; the Postgres ones skip when th
 ```
 
 The first run downloads about 650 MB of models from Hugging Face (Docling's layout models, the embedder and the reranker), after which everything runs offline on CPU.
+That download is the only network call, so there is no API to rate-limit or retry afterwards; `huggingface_hub` retries each file of the embedder and the reranker 5 times, waiting 1, 2, 4, 8 and 8 s, and no retry was added on top.
+A model that still cannot be downloaded ends any command with one line and exit 1, such as `could not download Docling's PDF models from Hugging Face: [Errno 61] Connection refused`, instead of a traceback against every PDF (314 to 474 lines before).
+A file that fails to convert, such as a damaged PDF, is logged with its traceback, keeps its earlier rows and is named at the end as `failed: broken.pdf`, and the command exits 1 while the other files are still written.
 Measured on a clean clone: `pip install` 63 s, first ingest 59 s with the downloads and 16 s after, each `query.py` call about 4 s, most of it importing torch and loading the two models from the local cache.
 Running `ingest.py` again writes the same 66 chunks and deletes nothing.
 `python screen.py` still works and fills the provided skeleton from the same package.
@@ -216,6 +219,7 @@ Merging near-duplicate chunks across editions merged 13 of 55 pairs whose values
 
 **Embedder: `BAAI/bge-small-en-v1.5`**, 384 dimensions, CPU, pinned revision.
 Four small models were compared; on the answer key all four rank the first fact of every question in their top 3, and bge-small ranks it first for all 8, so the answer key does not separate them and the default stays the cheapest strong one.
+Chunks are embedded 32 at a time, sorted by length first, so a short heading is not padded to the length of a long table row.
 
 ## Tradeoffs and known limits
 
