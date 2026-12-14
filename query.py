@@ -46,6 +46,7 @@ from catalog_rag.store import (
     StoreModel,
     empty_store_message,
     mismatch_message,
+    unknown_model_message,
 )
 
 logger = logging.getLogger(__name__)
@@ -177,13 +178,16 @@ def _store_embedder(store: PgStore, table: str, named: str | None) -> Embedder:
         The embedder the store's chunks were embedded with.
 
     Raises:
-        StoreMismatchError: If the store is empty or missing, or holds
-            another model than the one named.
+        StoreMismatchError: If the store is empty or missing, holds a model
+            this code cannot reproduce, or another model than the one named.
     """
     identity = store.embedding_model()
     if identity is None:
-        raise StoreMismatchError(empty_store_message(table))
-    embedder = embedder_for_identity(identity)
+        raise StoreMismatchError(empty_store_message(table, named))
+    try:
+        embedder = embedder_for_identity(identity)
+    except ValueError as err:
+        raise StoreMismatchError(unknown_model_message(table, identity, named)) from err
     if named is None:
         return embedder
     wanted = get_embedder(named)

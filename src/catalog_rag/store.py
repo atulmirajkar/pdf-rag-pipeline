@@ -18,6 +18,7 @@ from typing import Any, Protocol
 import numpy as np
 import numpy.typing as npt
 
+from catalog_rag.embeddings import MODELS
 from catalog_rag.tables import TableParent
 
 DEFAULT_TABLE = "chunks"
@@ -140,16 +141,51 @@ def mismatch_message(table: str, stored: StoreModel, wanted: StoreModel) -> str:
     )
 
 
-def empty_store_message(table: str) -> str:
+def empty_store_message(table: str, model_name: str | None = None) -> str:
     """Say that a store has nothing to search and how to fill it.
 
     Args:
         table: The store's chunk table.
+        model_name: The model the run asked for, such as "e5-small", None
+            for the default.
 
     Returns:
         One line, such as "store chunks is empty, run: python ingest.py".
     """
-    return f"store {table} is empty, run: {_ingest_command(table)}"
+    options = () if model_name is None else (f"--embedding-model {model_name}",)
+    return f"store {table} is empty, run: {_ingest_command(table, *options)}"
+
+
+def unknown_model_message(table: str, identity: str, model_name: str | None) -> str:
+    """Say that a store's model is gone from this code and how to rebuild it.
+
+    A store at an older revision, such as "e5-small@ffb93f3", is rebuilt
+    with the same model, an unknown one with the asked or default model.
+
+    Args:
+        table: The store's chunk table.
+        identity: The model identity the store holds.
+        model_name: The model the run asked for, None when not given.
+
+    Returns:
+        Two lines: the identity, and the rebuild command for this table.
+
+    Example:
+        >>> print(unknown_model_message("dealer", "e5-small@ffb93f3", None))
+        ... # doctest: +NORMALIZE_WHITESPACE
+        table dealer holds e5-small@ffb93f3, which this code cannot reproduce.
+        Rebuild it with: python ingest.py --rebuild --embedding-model e5-small
+            --table dealer
+    """
+    stored_name = identity.split("@", 1)[0]
+    if model_name is None and stored_name in MODELS:
+        model_name = stored_name
+    options = () if model_name is None else (f"--embedding-model {model_name}",)
+    command = _ingest_command(table, "--rebuild", *options)
+    return (
+        f"table {table} holds {identity}, which this code cannot reproduce.\n"
+        f"Rebuild it with: {command}"
+    )
 
 
 def _ingest_command(table: str, *options: str) -> str:

@@ -1,6 +1,7 @@
 """Tests for the query command line on both stores, with fake models."""
 
 import json
+import shlex
 from pathlib import Path
 
 import pytest
@@ -120,6 +121,37 @@ def test_an_empty_store_names_the_ingest_command(
 
     assert code == 1
     assert f"store {pg_tables.chunks} is empty" in err
+
+
+@pytest.mark.parametrize(
+    ("identity", "named", "model", "rebuild"),
+    [
+        (None, "e5-small", "e5-small", False),
+        ("e5-small@old", None, "e5-small", True),
+        ("e5-small@old", "minilm", "minilm", True),
+        ("retired@old", None, "bge-small", True),
+    ],
+)
+def test_store_advice_parses_as_an_ingest_command_for_this_table(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    identity: str | None,
+    named: str | None,
+    model: str,
+    rebuild: bool,
+) -> None:
+    monkeypatch.setattr(PgStore, "embedding_model", lambda self: identity)
+    argv = ["vent casement", "--table", "dealer_store"]
+    if named is not None:
+        argv += ["--embedding-model", named]
+    code, out, err = ask(capsys, *argv)
+
+    assert (code, out) == (1, [])
+    assert "Traceback" not in err
+    advice = shlex.split(err.split("python ingest.py ")[1])
+    command = ingest._parser().parse_args(advice)
+    assert (command.table, command.embedding_model) == ("dealer_store", model)
+    assert command.rebuild is rebuild
 
 
 def test_unreachable_postgres_is_one_line_and_exits_1(
