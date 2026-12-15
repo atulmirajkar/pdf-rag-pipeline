@@ -149,6 +149,8 @@ pymupdf4llm interleaves the two halves of two-up pages (Defender p1 and p2, Impe
 Docling reads each half in order, keeps grouped table headers and separates footnotes.
 Docling still reads a section header one band early on label-band layouts (44 headers on 33 pages), which put Impervia's frame colors under "Window Hardware" and lost Q8.
 A small repair moves such a header after the side content that ends above it, and turns colon headings such as `Solid-Color:` back into lines of their section.
+pymupdf4llm stays installed only as the comparison converter that the converter contract tests run against.
+Its code ships in PyMuPDF, which is AGPL-3.0 or commercially licensed, so a closed-source deployment would remove it with its module and tests.
 
 **One chunk per table row, every value labeled with its column.**
 Spec tables are the answer to most numeric questions (Q2, Q7), and a fixed-size window cuts a row away from its header.
