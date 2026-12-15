@@ -4,7 +4,7 @@
     python ingest.py                                    # docs/ into "chunks"
     python ingest.py --embedding-model e5-small --table chunks_e5_small
     python ingest.py --rebuild --embedding-model e5-small
-    python ingest.py --dump-chunks --docs corpus_extra  # print, write nothing
+    python ingest.py --dump-chunks --docs other_pdfs    # print, write nothing
 
 The store ends up holding exactly this run's chunks and table parents, so a
 rerun gives the same rows and a file removed from the folder loses its rows.

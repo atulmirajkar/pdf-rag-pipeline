@@ -9,8 +9,8 @@ of SAMPLE_QUESTIONS.md labelled by source, page and terms.
     python scripts/compare_embeddings.py
     python scripts/compare_embeddings.py --models bge-small,e5-small
 
-The answer key is a smoke test, not a selection tool: 8 questions over about
-75 chunks do not separate the models.
+The answer key is a smoke test, not a selection tool: 8 questions over 66 to
+74 chunks, by model, do not separate the models.
 """
 
 import argparse
