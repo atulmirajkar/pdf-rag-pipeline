@@ -24,7 +24,7 @@ python ingest.py --help              # the options with their defaults, and exam
 python ingest.py --dump-chunks       # every chunk and table as JSON lines, embedding and writing nothing
 python query.py --help               # the same, and what each part of a result means
 python query.py --json "..."         # the whole response, with scores and attached footnotes and tables
-python query.py --store memory "..." # no database: ingests docs/ in the process, about 18 s per call
+python query.py --store memory "..." # no database: ingests docs/ in the process on every call
 pytest -m e2e                        # the golden set and store checks, end to end on the real models and Postgres
 ```
 
