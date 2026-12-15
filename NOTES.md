@@ -15,10 +15,12 @@ python query.py "What is the FL approval number for the Impervia sliding patio d
 pytest                               # all tests; the Postgres ones skip when the database is down
 ```
 
-The first run downloads about 650 MB of models from Hugging Face (Docling's layout models, the embedder and the reranker), after which everything runs offline on CPU.
+The first run downloads about 650 MB of models from Hugging Face (Docling's layout models, the embedder and the reranker), after which ingest and queries run offline on CPU from the local cache.
+The first `pytest` with the database up also downloads e5-small, which one end-to-end test ingests with.
 That download is the only network call, so there is no API to rate-limit or retry afterwards; `huggingface_hub` retries each file of the embedder and the reranker 5 times, waiting 1, 2, 4, 8 and 8 s, and no retry was added on top.
 A model that still cannot be downloaded ends any command with one line and exit 1, such as `could not download Docling's PDF models from Hugging Face: [Errno 61] Connection refused`, instead of a traceback against every PDF (314 to 474 lines before).
 A file that fails to convert, such as a damaged PDF, is logged with its traceback, keeps its earlier rows and is named at the end as `failed: broken.pdf`, and the command exits 1 while the other files are still written.
+With `--store memory` such a file is left out with a warning, since there are no earlier rows to keep.
 Measured on a clean clone: `pip install` 63 s, first ingest 59 s with the downloads and 16 s after, first `query.py` about 10 s while it downloads the reranker.
 Running `ingest.py` again writes the same 66 chunks and deletes nothing.
 `python screen.py` still works and fills the provided skeleton from the same package.
@@ -27,7 +29,7 @@ Running `ingest.py` again writes the same 66 chunks and deletes nothing.
 ### Other useful commands
 
 ```
-python ingest.py --help              # every option with its default, and example commands
+python ingest.py --help              # the options with their defaults, and example commands
 python ingest.py --dump-chunks       # every chunk and table as JSON lines, embedding and writing nothing
 python query.py --help               # the same, and what each part of a result means
 python query.py --json "..."         # the whole response, with scores and attached footnotes and tables
@@ -58,7 +60,8 @@ $ python query.py "What is the maximum width of a Defender Series double-hung wi
 ```
 
 The rerank score is a raw cross-encoder logit with no fixed range, so only its order and the 3.5 threshold carry meaning.
-The cosine shows how the chunk entered the 20 candidates the reranker reads.
+The cosine shows how the chunk entered the candidates the reranker reads: the 20 nearest chunks, plus up to 20 rows holding an identifier from the question, each id once.
+So `-k` above the size of that pool cannot show more results.
 Each header then names the source PDF, the page, the chunk kind and the chunk id.
 
 ## Pipeline
@@ -71,13 +74,15 @@ flowchart LR
     Footnotes --> Chunks["chunks: sections, table rows,<br/>footnotes, table parents"]
     Chunks --> Embed["bge-small-en-v1.5"]
     Embed --> PG[("Postgres + pgvector")]
-    Q[question] --> Pool["dense top 20<br/>+ identifier lane"]
+    Q[question] --> Pool["dense top 20<br/>+ up to 20 identifier rows"]
     PG --> Pool
     Pool --> Rerank["cross-encoder rerank"]
-    Rerank --> Gate{"best score >= 3.5<br/>or identifier in top 5"}
+    Rerank --> Gate{"best score >= 3.5<br/>or identifier in top k"}
     Gate -- no --> None["No relevant results"]
-    Gate -- yes --> Top["top 5 + their footnotes<br/>+ a table two results share"]
+    Gate -- yes --> Top["top k + their footnotes<br/>+ a table two results share"]
 ```
+
+The numbers are the defaults: `-k` is 5, and `--min-score` overrides the 3.5 threshold.
 
 The code lives in `src/catalog_rag/`; `ingest.py`, `query.py` and `screen.py` are thin command lines over it.
 
@@ -170,6 +175,7 @@ The chunk budget is the model's window minus its special tokens and document pre
 Text over the window raises instead of being silently truncated.
 
 **Ids are stable**: `<source>::p<page>::<kind>::<index>`, such as `impervia-spec-sheet-pros.pdf::p2::table_row::9`, with `source` the path under `docs/`, so two `spec.pdf` files in different folders cannot overwrite each other.
+The index counts from 0 within a page and kind, so Defender's footnote 4 is `defender-series-vinyl-windows-spec-sheet.pdf::p1::footnote::3`.
 
 ## Storage
 
