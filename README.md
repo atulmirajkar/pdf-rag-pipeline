@@ -4,10 +4,10 @@ A small take-home / pairing exercise for backend AI engineer candidates.
 
 ## The solution
 
-`ingest.py` converts the PDFs in `docs/` with Docling, chunks them by section, table row and footnote, embeds the chunks locally with `bge-small-en-v1.5` and writes them to Postgres with pgvector.
-`query.py` shortlists chunks by cosine similarity and by exact match of identifiers such as FL numbers, reranks them with a local cross-encoder, and prints the top 5 with source and page, or "No relevant results" when none scores high enough.
-On `SAMPLE_QUESTIONS.md`, every question finds its expected source and page in the top 5 results or the footnotes printed under them, and the price question is refused.
-`NOTES.md` has the evaluation, the choices behind it and the known limits.
+`ingest.py` converts the PDFs in `docs/`, chunks them by section, table row and footnote, embeds the chunks with a local model and stores them in Postgres with pgvector.
+`query.py` finds candidate chunks by vector similarity and exact identifier match, reranks them with a local cross-encoder, and prints the best ones with source and page, or refuses when none is relevant.
+Every question in `SAMPLE_QUESTIONS.md` finds its expected source and page, and the unanswerable one is refused.
+`NOTES.md` has the evaluation, the design choices and the known limits.
 
 ## Running the solution
 
@@ -19,21 +19,13 @@ docker compose up -d --wait          # Postgres with pgvector
 python ingest.py                     # convert, chunk, embed and write docs/ to Postgres (a second run changes nothing)
 python query.py "What is the maximum width of a Defender Series double-hung window?"
 python evaluate.py                   # hit rate, MRR, refusals and latency on the 30 questions of eval/golden_set.json
-pytest                               # all tests, about 3 minutes
+pytest                               # all tests
 ```
 
-The first `ingest.py` downloads about 650 MB of models and takes about 60 s; the first `query.py` downloads the reranker and takes about 10 s.
-The query above prints the Double-Hung row of Defender page 2 first, and a question the documents cannot answer prints a refusal:
+The first run downloads the models from Hugging Face, and later runs use the local cache.
 
-```
-#1  rerank 8.17  cosine 0.850  defender-series-vinyl-windows-spec-sheet.pdf  p2  table_row  defender-series-vinyl-windows-spec-sheet.pdf::p2::table_row::1
-   Double-Hung | Min. Width: 17.875" | Min. Height: 28.75" | Max. Width: 53.125" | Max. Height: 76" | ...
-
-$ python query.py "What does a Defender Series window cost per square foot?"
-No relevant results (best match scored -0.65, threshold 3.5).
-```
-
-`ingest.py` writes Postgres only; `query.py` and `evaluate.py` read it by default, and with `--store memory` they need no database, because they ingest `docs/` in the same process on every call:
+`ingest.py` writes to Postgres, and `query.py` and `evaluate.py` read from it by default.
+With `--store memory` they need no database, because they ingest `docs/` in the same process on every call:
 
 ```
 python query.py --store memory "What is the FL approval number for the Impervia sliding patio door?"
@@ -41,10 +33,8 @@ python evaluate.py --store memory
 python screen.py                     # the provided skeleton, in memory by default; --store postgres also writes the database
 ```
 
-`pytest` reports 5 skipped and 9 xfailed.
-The skipped tests compare Docling's output byte for byte, which differs between platforms, so they run only with `--docling-snapshots`.
-The expected failures are known converter gaps, kept strict so a fix shows up: 8 for pymupdf4llm, the comparison converter, and 1 for Docling's superscript markers in tables, headings and captions.
-With the database down, the Postgres tests skip as well.
+`pytest` skips the Postgres tests when the database is down.
+Its other skipped and expected-failure tests are opt-in snapshots and known converter gaps.
 
 Other useful commands, such as `--help`, `--dump-chunks` and `--json`, and how to read a query result are in `NOTES.md`.
 
