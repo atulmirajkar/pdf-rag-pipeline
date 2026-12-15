@@ -168,3 +168,22 @@ def test_a_model_that_cannot_be_downloaded_stops_the_load_instead_of_failing_fil
     with pytest.raises(ModelUnavailableError):
         load_documents(tmp_path, Unavailable())
     assert "failed to load" not in caplog.text
+
+
+def test_each_file_is_announced_before_it_loads(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A 49-page manual converts for a minute or two, so the line names the
+    # file while it runs, numbered against the whole folder.
+    for relative in ["dealer-a/spec.pdf", "notes.md", "broken.pdf"]:
+        write(tmp_path, relative)
+
+    with caplog.at_level(logging.INFO, logger="catalog_rag.convert"):
+        load_documents(tmp_path, FakeConverter(frozenset({"broken.pdf"})))
+
+    announced = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    assert announced == [
+        "converting 1/3 broken.pdf",
+        "converting 2/3 dealer-a/spec.pdf",
+        "reading 3/3 notes.md",
+    ]

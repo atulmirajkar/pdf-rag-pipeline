@@ -4,12 +4,15 @@ Both entry points embed the same way here, so a chunk stored by one is the
 same row as the chunk stored by the other.
 """
 
+import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from catalog_rag.embeddings import Embedder
 from catalog_rag.pages import PageChunk
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +44,7 @@ def embed_chunks(
     is what ties it to Impervia.
     The model's identity is stamped on every record, so a store built with
     one model is never searched with another.
+    The chunk count and model are logged at INFO before embedding starts.
 
     Args:
         chunks: Chunks from the chunker, each within the model's budget.
@@ -53,6 +57,11 @@ def embed_chunks(
     Raises:
         InputTooLongError: If an embed_text is over the model's token budget.
     """
+    # The 5338 chunks of the larger corpus take over a minute, so the run says
+    # what it is doing; the identity's name part, such as "bge-small", is
+    # enough here, and the store's summary prints the pinned revision.
+    model = embedder.identity.partition("@")[0]
+    logger.info("embedding %d chunks with %s", len(chunks), model)
     vectors = embedder.embed_documents([chunk.embed_text for chunk in chunks])
     return attach_embeddings(chunks, vectors, embedder.identity)
 

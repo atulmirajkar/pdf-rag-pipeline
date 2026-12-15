@@ -197,6 +197,9 @@ def load_documents(root: Path, converter: Converter) -> LoadResult:
     case, other files are ignored.
     A file that fails is logged and skipped, so one damaged PDF does not stop
     the rest of the catalog from loading.
+    Each file is announced at INFO as it starts, such as
+    "converting 3/24 pella-250-series-single-hung-adm.pdf", because that
+    49-page manual converts for a minute or two with nothing else printed.
 
     Args:
         root: The docs root.
@@ -219,7 +222,10 @@ def load_documents(root: Path, converter: Converter) -> LoadResult:
     )
     documents: list[LoadedDocument] = []
     failed: set[str] = set()
-    for path in paths:
+    for number, path in enumerate(paths, start=1):
+        verb = "reading" if path.suffix.lower() in TEXT_SUFFIXES else "converting"
+        name = _relative_name(path, root)
+        logger.info("%s %d/%d %s", verb, number, len(paths), name)
         document = _load_one(path, root, converter)
         if document is None:
             failed.add(_relative_name(path, root))

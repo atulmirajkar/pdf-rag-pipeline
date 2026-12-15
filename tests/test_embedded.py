@@ -1,7 +1,9 @@
 """Tests for embedding chunks into the records both entry points store."""
 
+import logging
 from typing import Any
 
+import pytest
 from fakes import FakeEmbedder
 
 from catalog_rag.chunking import context_prefix
@@ -81,3 +83,16 @@ def test_a_record_is_a_stored_chunk() -> None:
     stored: StoredChunk = record
 
     assert isinstance(stored, EmbeddedChunk)
+
+
+def test_embedding_is_announced_with_the_chunk_count(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Embedding the 5338 chunks of the larger corpus takes over a minute.
+    embedder = FakeEmbedder()
+
+    with caplog.at_level(logging.INFO, logger="catalog_rag.embedded"):
+        embed_chunks([VENT_CASEMENT, FOOTNOTE_2], embedder)
+
+    model = embedder.identity.partition("@")[0]
+    assert caplog.messages == [f"embedding 2 chunks with {model}"]
